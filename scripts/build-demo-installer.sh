@@ -15,8 +15,10 @@ reference() {
 web=$(reference web)
 engine=$(reference engine)
 grafana=$(reference grafana)
+traffic=$(reference traffic)
 docker buildx build --load --provenance=false -f docker/Dockerfile.demo \
   --label org.opencontainers.image.source=https://github.com/BayouDB/bayoudb \
   --label "org.opencontainers.image.revision=$revision" \
   --build-arg "WEB_IMAGE=$web" --build-arg "ENGINE_IMAGE=$engine" \
+  --build-arg "TRAFFIC_IMAGE=$traffic" \
   --build-arg "GRAFANA_IMAGE=$grafana" -t "$image:installer-$version" .

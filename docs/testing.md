@@ -76,14 +76,24 @@ on the shared stack.
 
 For demo startup batching, run `bun test scripts/demo.test.mjs` from the root.
 With the shared databases running, run
-`cd apps/web && bun test ./integration/demo-backfill.live.ts`. It compares serial one-minute requests with
-the concurrent producer using the same hour of synthetic events on Node and the
+`cd apps/web && bun test ./integration/demo-backfill.live.ts`. It compares serial one-minute HTTP requests with
+the concurrent TypeScript gRPC producer using the same hour of synthetic events on Node and the
 debug engine. It verifies identical stored bucket/series counts, sums, and
-distinct strings, plus no replay on a completed restart. Two runs per approach
+distinct strings, plus no replay on a completed restart. A separate run interrupts
+the rolling gRPC producer with SIGINT and resumes from disk in a new Node process. Two runs per approach
 write timings to `target/benchmark-results/demo-backfill/measurements.json`;
 timings are diagnostic, not a CI threshold. The fixture uses isolated databases.
 
-For the provisioned demo dashboards, run from `apps/web`:
+For a release concurrency sweep, build the release engine and production web app
+first (`cargo build --release -p bayou-engine --locked` in the root and
+`bun run build` in `apps/web`). From `apps/web`, run
+`BAYOU_DEMO_BACKFILL_SWEEP=1 bun test ./integration/demo-backfill.live.ts`.
+This mode compares four hours of identical history at 8, 16, 32 and 64 slots.
+It checks stored results across all runs and writes elapsed times, event counts
+and Node peak RSS to `target/benchmark-results/demo-backfill/sweep.json`.
+Allow several GiB of free memory for the producer, engine and database.
+
+For the provisioned demo dashboards, run `just build-demo-sdk`, then run from `apps/web`:
 `bun --env-file ../../.env ../grafana-datasource/scripts/game-demo-live.mjs`.
 This uses isolated storage and temporary Grafana dashboards, seeds one hour
 (three incident cycles), checks every generated target with all/filtered inputs,

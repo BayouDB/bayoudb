@@ -119,7 +119,7 @@ export class FullStackFixture {
   private engine?: ProcessRecord;
   private processEnvironment?: NodeJS.ProcessEnv;
 
-  private constructor(token: string, controlPort: number, enginePort: number, publicOrigin?: string, private readonly release = false) {
+  private constructor(token: string, controlPort: number, enginePort: number, readonly ingestEndpoint: string, publicOrigin?: string, private readonly release = false) {
     this.databaseName = `bayou_test_p4_${token}`;
     this.clickhouseDatabase = `${this.databaseName}_ch`;
     this.controlOrigin = `http://127.0.0.1:${controlPort}`;
@@ -135,8 +135,8 @@ export class FullStackFixture {
   }
 
   static async start(options: { configureStorage?: boolean; publicOrigin?: string; release?: boolean } = {}): Promise<FullStackFixture> {
-    const [controlPort, enginePort] = await Promise.all([ephemeralPort(), ephemeralPort()]);
-    const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort, options.publicOrigin, options.release);
+    const [controlPort, enginePort, grpcPort] = await Promise.all([ephemeralPort(), ephemeralPort(), ephemeralPort()]);
+    const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort, `127.0.0.1:${grpcPort}`, options.publicOrigin, options.release);
     try {
       await fixture.initializeDatabases();
       fixture.configureProcessEnvironment();
@@ -256,7 +256,7 @@ export class FullStackFixture {
       ...this.processEnvironment,
       BAYOU_CONTROL_PLANE_URL: this.controlOrigin,
       BAYOU_ENGINE_ADDR: `127.0.0.1:${new URL(this.engineOrigin).port}`,
-      BAYOU_ENGINE_GRPC_ADDR: "127.0.0.1:0",
+      BAYOU_ENGINE_GRPC_ADDR: this.ingestEndpoint,
     });
   }
 

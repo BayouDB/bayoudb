@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -10,6 +12,7 @@ import {
   writeProvisioning,
   ingest,
   seedDemoHistory,
+  postDemoTick,
   demoHistoryBatches,
 } from "./demo.mjs";
 
@@ -456,68 +459,255 @@ describe("demo delivery", () => {
     } finally { globalThis.fetch = original; }
   });
 
-  test("resumes bounded history batches and skips completed backfill", async () => {
+  async function withProducer(publishMany, run, flush = async () => {}) {
     const original = globalThis.fetch;
-    let events = 0, batches = 0;
-    const state = { history: { next: 0, end: 2 * 60_000, complete: false } };
-    globalThis.fetch = async (_url, options) => {
-      const body = JSON.parse(options.body);
-      if (_url.endsWith("?diagnostics=summary")) {
-        expect(body).toEqual([]);
-        return Response.json({ diagnostics: { snapshot_version: "999999" } });
-      }
-      events += body.length; batches++;
-      expect(Buffer.byteLength(options.body)).toBeLessThanOrEqual(8 * 1024 * 1024);
-      return Response.json({ accepted: body.length, rejected: [], groups: [{ committed: true }] });
+    let opened = 0, closed = 0;
+    globalThis.fetch = async (url, options) => {
+      expect(url.endsWith("?diagnostics=summary")).toBe(true);
+      expect(JSON.parse(options.body)).toEqual([]);
+      return Response.json({ diagnostics: { snapshot_version: "999999" } });
+    };
+    const open = apiKey => {
+      expect(apiKey).toBe("test");
+      opened++;
+      return { publishMany, flush, close: async () => { closed++; } };
     };
     try {
-      const count = await seedDemoHistory("test", state, async () => {}, 1, 120_000);
-      expect(count).toBe(events);
+      await run((state, save = async () => {}, now = state.history?.end, historyMs) =>
+        seedDemoHistory("test", state, save, 1, now, historyMs, open, 4));
+      expect(closed).toBe(opened);
+    } finally { globalThis.fetch = original; }
+  }
+  const committed = events => events.map(() => ({ status: "committed" }));
+
+  test("resumes bounded gRPC history batches and skips completed backfill", async () => {
+    let events = 0, batches = 0;
+    const state = { history: { next: 0, end: 2 * 60_000, complete: false } };
+    await withProducer(async body => {
+      events += body.length; batches++;
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThanOrEqual(8 * 1024 * 1024);
+      return committed(body);
+    }, async seed => {
+      expect(await seed(state, undefined, 120_000)).toBe(events);
       expect(batches).toBe(1);
       expect(state.history.complete).toBe(true);
-      expect(await seedDemoHistory("test", state, async () => {}, 1, 120_000)).toBe(0);
+      expect(await seed(state, undefined, 120_000)).toBe(0);
       expect(batches).toBe(1);
       state.lastTick = 120_000;
       const previousEvents = events;
-      await seedDemoHistory("test", state, async () => {}, 1, 130_000);
+      await seed(state, undefined, 130_000);
       expect(events - previousEvents).toBe(gameEvents(125_000).length);
       expect(HISTORY_MS / TICK_MS).toBe(17_280);
-    } finally { globalThis.fetch = original; }
+    });
   });
   test("the shorter Docker demo window bounds both first seed and long restarts", async () => {
-    const original = globalThis.fetch;
     const state = {};
     const starts = [];
-    globalThis.fetch = async (_url, options) => {
-      const body = JSON.parse(options.body);
-      if (_url.endsWith("?diagnostics=summary")) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+    await withProducer(async body => {
       starts.push(body[0].timestamp);
-      return Response.json({ accepted: body.length, rejected: [], groups: [{ committed: true }] });
-    };
-    try {
+      return committed(body);
+    }, async seed => {
       for (const end of [HISTORY_MS, 2 * HISTORY_MS]) {
-        await seedDemoHistory("test", state, async () => {}, 1, end, 2 * TICK_MS);
+        await seed(state, undefined, end, 2 * TICK_MS);
         expect(state.history.complete).toBe(true);
       }
       expect(starts).toEqual([HISTORY_MS - 2 * TICK_MS, 2 * HISTORY_MS - 2 * TICK_MS]);
-    } finally { globalThis.fetch = original; }
+    });
   });
 
-  test("an uncertain historical acknowledgement cannot be silently replayed", async () => {
-    const original = globalThis.fetch;
-    let dataPosts = 0;
-    const state = { history: { next: 0, end: 60_000, complete: false } };
-    globalThis.fetch = async (url) => {
-      if (url.endsWith("?diagnostics=summary")) return Response.json({ diagnostics: { snapshot_version: "999999" } });
-      dataPosts++;
-      throw new Error("response lost after possible commit");
-    };
+  test("resumes an interrupted wave at the first unattempted tick and persists recovery before publishing", async () => {
+    const next = start + 2 * TICK_MS;
+    const end = next + TICK_MS;
+    const state = { history: { next: start, end, pending: { end: next }, complete: false } };
+    const saved = [];
+    await withProducer(events => {
+      expect(saved[0]).toEqual({ next, end, complete: false });
+      expect(saved.at(-1).pending).toEqual({ end });
+      expect(events).toEqual(gameEvents(next));
+      return committed(events);
+    }, async seed => {
+      expect(await seed(state, async () => saved.push(structuredClone(state.history)), end)).toBe(gameEvents(next).length);
+      expect(saved.at(-1)).toEqual({ next: end, end, complete: true });
+      expect(await seed(state, undefined, end)).toBe(0);
+    });
+  });
+
+  test("restart includes downtime after the interrupted window and respects the history cap", async () => {
+    const end = start + 10 * TICK_MS;
+    for (const next of [start, end - TICK_MS]) {
+      const state = { history: { next, end, complete: false } };
+      const now = end + TICK_MS;
+      const expected = [...gameEvents(end - TICK_MS), ...gameEvents(end)];
+      await withProducer(events => {
+        expect(events).toEqual(expected);
+        return committed(events);
+      }, async seed => {
+        expect(await seed(state, undefined, now, 2 * TICK_MS)).toBe(expected.length);
+        expect(state.history).toEqual({ next: now, end: now, complete: true });
+      });
+    }
+  });
+
+  test("an interrupted final wave is never replayed and malformed ranges fail closed", async () => {
+    const end = start + TICK_MS;
+    await withProducer(() => { throw new Error("unexpected publish"); }, async seed => {
+      for (const pending of [true, null, {}, { end: start }, { end: end + TICK_MS }, { end: end - 1 }]) {
+        const state = { history: { next: start, end, pending, complete: false } };
+        await expect(seed(state, undefined, end)).rejects.toThrow("Invalid demo history checkpoint");
+      }
+      const state = { history: { next: start, end, pending: { end }, complete: false } };
+      expect(await seed(state, undefined, start)).toBe(0);
+      await postDemoTick("key", state, async () => { throw new Error("overlapping tick"); }, 1, start);
+      expect(state.lastTick).toBeUndefined();
+      expect(state.history).toEqual({ next: end, end, complete: true });
+    });
+  });
+
+  test("Ctrl-C drains active requests and stops before the next publish", async () => {
+    const end = start + 60 * 60_000;
+    const state = { history: { next: start, end, complete: false } };
+    let saved, calls = 0;
+    const save = async () => { saved = structuredClone(state.history); };
+    const listeners = process.listenerCount("SIGINT");
+    await withProducer(events => {
+      if (++calls === 1) process.emit("SIGINT", "SIGINT");
+      return committed(events);
+    }, async seed => {
+      await expect(seed(state, save, end)).rejects.toThrow("Demo backfill interrupted");
+      expect(calls).toBe(1);
+      expect(saved.next).toBeGreaterThan(start);
+      expect(saved.next).toBeLessThan(end);
+      expect(saved.pending).toBeUndefined();
+      expect(saved.complete).toBe(false);
+      expect(process.listenerCount("SIGINT")).toBe(listeners);
+    });
+  });
+
+  test("termination before dispatch rolls back intent, while a lost reply leaves a resumable interval", async () => {
+    for (const beforeDispatch of [true, false]) {
+      const end = start + TICK_MS;
+      const state = { history: { next: start, end, complete: false } };
+      let saved, calls = 0;
+      const save = async () => {
+        saved = structuredClone(state.history);
+        if (beforeDispatch && saved.pending) process.emit("SIGTERM", "SIGTERM");
+      };
+      await withProducer(() => {
+        calls++;
+        process.emit("SIGTERM", "SIGTERM");
+        throw new Error("engine closed");
+      }, async seed => {
+        await expect(seed(state, save, end)).rejects.toThrow("Demo backfill interrupted");
+        expect(calls).toBe(beforeDispatch ? 0 : 1);
+        expect(saved.next).toBe(start);
+        expect(saved.pending).toEqual(beforeDispatch ? undefined : { end });
+      });
+    }
+  });
+
+  test("failed receipts before shutdown remain failures even when flush is blocked", async () => {
+    const state = { history: { next: start, end: start + 30 * 60_000, complete: false } };
+    const barrier = Promise.withResolvers();
+    let calls = 0;
+    await withProducer(async events => {
+      if (++calls === 2) return events.map(() => ({ status: "failed" }));
+      await barrier.promise;
+      return committed(events);
+    }, async seed => {
+      const result = seed(state);
+      await Bun.sleep(1);
+      expect(calls).toBeGreaterThanOrEqual(2);
+      process.emit("SIGTERM", "SIGTERM");
+      barrier.resolve();
+      await expect(result).rejects.toThrow("committed acknowledgements");
+      expect(state.history.pending.failed).toBe(true);
+    }, () => barrier.promise);
+  });
+
+  test("the first signal determines the exit code and delivery failure cutoff", async () => {
+    const state = { history: { next: start, end: start + TICK_MS, complete: false } };
+    await withProducer(async () => {
+      process.emit("SIGINT", "SIGINT");
+      await Bun.sleep(1);
+      process.emit("SIGTERM", "SIGTERM");
+      throw new Error("engine stopped");
+    }, async seed => {
+      await expect(seed(state)).rejects.toMatchObject({ exitCode: 130 });
+      expect(state.history.pending.failed).toBeUndefined();
+    });
+  });
+
+  test("a crashed Node worker blocks replay while surviving writes drain", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "demo-worker-exit-"));
     try {
-      await expect(seedDemoHistory("test", state, async () => {})).rejects.toThrow("response lost");
-      expect(state.history.pending).toEqual({ end: 60_000 });
-      await expect(seedDemoHistory("test", state, async () => {})).rejects.toThrow("refusing to replay");
-      expect(dataPosts).toBe(1);
-    } finally { globalThis.fetch = original; }
+      await mkdir(path.join(cwd, "scripts"));
+      for (const file of ["demo.mjs", "demo-history-worker.mjs", "demo-game.mjs", "demo-dashboards.mjs"]) {
+        await copyFile(new URL(file, import.meta.url), path.join(cwd, "scripts", file));
+      }
+      // Use the real Node worker boundary. The first request cannot finish
+      // until the coordinator has persisted the second worker's failure.
+      await mkdir(path.join(cwd, "sdks/typescript/dist"), { recursive: true });
+      await writeFile(path.join(cwd, "sdks/typescript/dist/index.js"), `
+        const { existsSync } = require("node:fs");
+        exports.IngestClient = class {
+          async publishMany(events) {
+            if (events[0].timestamp !== 0) process.exit(17);
+            while (!existsSync("failed")) await new Promise(resolve => setTimeout(resolve, 10));
+            return events.map(() => ({ status: "committed" }));
+          }
+          async flush() {}
+          async close() {}
+        };
+      `);
+      await writeFile(path.join(cwd, "run.mjs"), `
+        import assert from "node:assert/strict";
+        import { writeFile } from "node:fs/promises";
+        import { syncBuiltinESMExports } from "node:module";
+        import os from "node:os";
+        os.availableParallelism = () => 2;
+        syncBuiltinESMExports();
+        const { seedDemoHistory } = await import("./scripts/demo.mjs");
+        process.env.BAYOU_INGEST_ENDPOINT = "127.0.0.1:9090";
+        globalThis.fetch = async () => Response.json({ diagnostics: { snapshot_version: "999999" } });
+        const state = { history: { next: 0, end: 400000, complete: false } };
+        const save = async () => {
+          if (state.history.pending?.failed) await writeFile("failed", JSON.stringify(state));
+        };
+        const seed = () => seedDemoHistory("test", state, save, 1, 400000, 400000, undefined, 2);
+        await assert.rejects(seed(), /worker exited with code 17/);
+        assert.deepEqual(state.history, { next: 200000, end: 400000, complete: false,
+          pending: { end: 400000, failed: true } });
+        await assert.rejects(seed(), /refusing to replay/);
+      `);
+      await promisify(execFile)("node", ["run.mjs"], { cwd, timeout: 10000, killSignal: "SIGKILL" });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  test("a failed flush cannot be silently replayed", async () => {
+    let publishes = 0;
+    const state = { history: { next: 0, end: 60_000, complete: false } };
+    await withProducer(events => { publishes++; return committed(events); }, async seed => {
+      await expect(seed(state)).rejects.toThrow("response lost");
+      expect(state.history.pending).toEqual({ end: 60_000, failed: true });
+      await expect(seed(state)).rejects.toThrow("refusing to replay");
+      expect(publishes).toBe(1);
+    }, async () => { throw new Error("response lost after possible commit"); });
+  });
+
+  test("unmatched events are valid but incomplete or uncommitted receipts block advancement", async () => {
+    for (const status of ["nothing_to_write", "buffered", "partial", "unknown", "rejected", "failed", "missing"]) {
+      const state = { history: { next: start, end: start + TICK_MS, complete: false } };
+      await withProducer(events => status === "missing" ? [] : events.map(() => ({ status })), async seed => {
+        if (status === "nothing_to_write") expect(await seed(state)).toBeGreaterThan(0);
+        else {
+          await expect(seed(state)).rejects.toThrow("committed acknowledgements");
+          expect(state.history.next).toBe(start);
+          expect(state.history.pending).toBeDefined();
+        }
+      });
+    }
   });
 
   test("history batching preserves every tick and bounds requests across a full day", () => {
@@ -534,57 +724,119 @@ describe("demo delivery", () => {
     }
     expect(next).toBe(start + HISTORY_MS);
     expect(count).toBeGreaterThan(2_000_000);
-    expect(requests).toBeLessThan(400);
+    expect(requests).toBeLessThan(450);
   }, 60_000);
 
-  test("drains a bounded concurrent wave after failure and keeps its durable uncertain interval", async () => {
-    const original = globalThis.fetch;
-    const state = { history: { next: start, end: start + 30 * 60_000, complete: false } };
+  test("refills free slots while only checkpointing the contiguous prefix", async () => {
+    const state = { history: { next: start, end: start + 60 * 60_000, complete: false } };
     const pending = [];
     let saved;
+    const save = async () => { saved = structuredClone(state.history); };
+    await withProducer(events => {
+      const request = Promise.withResolvers();
+      pending.push({ start: events[0].timestamp, finish: () => request.resolve(committed(events)) });
+      return request.promise;
+    }, async seed => {
+      const result = seed(state, save);
+      await Bun.sleep(1);
+      expect(pending).toHaveLength(4);
+      pending[1].finish();
+      await Bun.sleep(1);
+      expect(pending).toHaveLength(5);
+      expect(saved.next).toBe(start);
+      expect(saved.pending.end).toBeGreaterThan(pending[4].start);
+      pending[0].finish();
+      await Bun.sleep(1);
+      expect(pending).toHaveLength(6);
+      expect(saved.next).toBe(pending[2].start);
+      process.emit("SIGINT", "SIGINT");
+      for (const request of pending.slice(2)) request.finish();
+      await expect(result).rejects.toThrow("Demo backfill interrupted");
+      expect(saved.pending).toBeUndefined();
+      expect(saved.next).toBeGreaterThan(pending[5].start);
+    });
+  });
+
+  test("a stalled first request bounds the entire uncertain interval", async () => {
+    const state = { history: { next: start, end: start + 60 * 60_000, complete: false } };
+    const blocked = Promise.withResolvers();
+    let calls = 0;
+    await withProducer(async events => {
+      if (++calls === 1) await blocked.promise;
+      return committed(events);
+    }, async seed => {
+      const result = seed(state);
+      await Bun.sleep(1);
+      expect(calls).toBe(8);
+      expect(state.history.next).toBe(start);
+      expect(state.history.pending.end).toBe(start + 8 * 40 * TICK_MS);
+      blocked.resolve();
+      expect(await result).toBeGreaterThan(0);
+      expect(state.history.complete).toBe(true);
+      expect(state.history.pending).toBeUndefined();
+    });
+  });
+
+  test("rejects invalid concurrency before touching the checkpoint", async () => {
+    for (const width of [0, -1, 0.5, NaN, 65]) {
+      const state = {};
+      await expect(seedDemoHistory("test", state, async () => {}, 1, start, TICK_MS, undefined, width))
+        .rejects.toThrow("BAYOU_DEMO_BACKFILL_CONCURRENCY");
+      expect(state).toEqual({});
+    }
+  });
+
+  test("drains active requests after failure and keeps its durable uncertain interval", async () => {
+    const state = { history: { next: start, end: start + 30 * 60_000, complete: false } };
+    const pending = [];
+    const batches = demoHistoryBatches(start, state.history.end);
+    let buffered = [];
+    let saved;
     const save = async () => { saved = structuredClone(state); };
-    globalThis.fetch = async (url) => {
-      if (url.endsWith("?diagnostics=summary")) return Response.json({ diagnostics: { snapshot_version: "999999" } });
+    await withProducer(events => {
       expect(saved.history.pending.end).toBeGreaterThan(start);
-      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
-    };
-    try {
+      buffered.push(...events);
+      return committed(events);
+    }, async seed => {
       let settled = false;
-      const result = seedDemoHistory("test", state, save).then(
+      const result = seed(state, save).then(
         () => { settled = true; return undefined; },
         error => { settled = true; return error; },
       );
-      while (pending.length < 4) await Bun.sleep(1);
+      await Bun.sleep(1);
+      expect(pending.length).toBe(4);
+      expect(buffered).toHaveLength(0);
+      for (const request of pending) expect(request.events).toEqual(batches.next().value.events);
       pending[1].reject(new Error("response lost"));
-      pending[3].resolve(Response.json({ groups: [{ committed: true }] }));
+      pending[3].resolve();
       await Bun.sleep(1);
       expect(settled).toBe(false);
       expect(saved.history.next).toBe(start);
-      expect(pending.length).toBe(4);
-      pending[0].resolve(Response.json({ groups: [{ committed: true }] }));
-      pending[2].resolve(Response.json({ groups: [{ committed: true }] }));
+      expect(saved.history.pending.failed).toBe(true);
+      await expect(seed(structuredClone(saved))).rejects.toThrow("refusing to replay");
+      process.emit("SIGINT", "SIGINT");
+      pending[0].resolve();
+      pending[2].resolve();
       expect((await result).message).toBe("response lost");
       expect(state).toEqual(saved);
       expect(state.history.complete).toBe(false);
-      await expect(seedDemoHistory("test", saved, save)).rejects.toThrow("refusing to replay");
+      await expect(seed(saved, save)).rejects.toThrow("refusing to replay");
       expect(pending.length).toBe(4);
-    } finally { globalThis.fetch = original; }
+    }, () => {
+      const events = buffered;
+      buffered = [];
+      return new Promise((resolve, reject) => pending.push({ events, resolve, reject }));
+    });
   });
 
-  test("does not send a wave when its pending checkpoint cannot be saved", async () => {
-    const original = globalThis.fetch;
-    let dataPosts = 0;
+  test("does not send a request when its pending checkpoint cannot be saved", async () => {
+    let publishes = 0;
     const state = { history: { next: start, end: start + 60_000, complete: false } };
-    globalThis.fetch = async (url) => {
-      if (!url.endsWith("?diagnostics=summary")) dataPosts++;
-      return Response.json({ diagnostics: { snapshot_version: "999999" } });
-    };
-    try {
-      await expect(seedDemoHistory("test", state, async () => {
+    await withProducer(events => { publishes++; return committed(events); }, async seed => {
+      await expect(seed(state, async () => {
         if (state.history.pending) throw new Error("disk full");
       })).rejects.toThrow("disk full");
-      expect(dataPosts).toBe(0);
-    } finally { globalThis.fetch = original; }
+      expect(publishes).toBe(0);
+    });
   });
-
 });

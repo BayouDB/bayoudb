@@ -1,0 +1,20 @@
+# The demo's Node simulator runs with the same SDK as the contributor demo.
+FROM oven/bun:1.3.14 AS build
+WORKDIR /demo/sdks/typescript
+COPY sdks/typescript/package.json sdks/typescript/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY sdks/typescript/tsconfig.json ./
+COPY sdks/typescript/src/ src/
+COPY apps/web/lib/grpc/generated/ /demo/apps/web/lib/grpc/generated/
+COPY apps/web/lib/grpc/time.ts /demo/apps/web/lib/grpc/
+COPY proto/bayou/ingest/ /demo/proto/bayou/ingest/
+RUN bun run build
+FROM oven/bun:1.3.14 AS production
+WORKDIR /demo/sdks/typescript
+COPY sdks/typescript/package.json sdks/typescript/bun.lock ./
+RUN bun install --production --frozen-lockfile
+FROM node:22-bookworm-slim
+WORKDIR /demo
+COPY LICENSE NOTICE /usr/share/doc/bayoudb/
+COPY --from=production /demo/sdks/typescript/node_modules/ sdks/typescript/node_modules/
+COPY --from=build /demo/sdks/typescript/dist/ sdks/typescript/dist/

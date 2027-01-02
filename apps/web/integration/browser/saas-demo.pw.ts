@@ -2,10 +2,11 @@ import { chooseSelectOption } from "./select-helper";
 import { expect, test, type Page } from "@playwright/test";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { prepareDemoProducer } from "../demo-producer";
 import { FullStackFixture, PHASE4_ADMIN } from "../full-stack-fixture";
 
 type Customer = { history?: { next: number; end: number; complete: boolean }; organizationId: string; namespaceId: string; catalog: { metrics: Record<string, { id: string }> }; queryKey: string };
@@ -19,14 +20,14 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
   const sandbox = await mkdtemp(path.join(tmpdir(), "bayou-saas-demo-"));
   let traffic: ChildProcess | undefined;
   try {
-    await mkdir(path.join(sandbox, "scripts"));
-    for (const file of ["demo.mjs", "demo-saas.mjs", "demo-game.mjs", "demo-dashboards.mjs"])
-      await copyFile(path.resolve("../../scripts", file), path.join(sandbox, "scripts", file));
+    await prepareDemoProducer(sandbox);
+    await copyFile(path.resolve("../../scripts/demo-saas.mjs"), path.join(sandbox, "scripts/demo-saas.mjs"));
     const env = {
       ...process.env,
       BAYOU_DEMO_MODE: "1",
       BAYOU_CONTROL_PLANE_URL: fixture.controlOrigin,
       BAYOU_PUBLIC_URL: fixture.controlOrigin,
+      BAYOU_INGEST_ENDPOINT: fixture.ingestEndpoint,
       BAYOU_ENGINE_ADDR: new URL(fixture.engineOrigin).host,
       BAYOU_ADMIN_USERNAME: PHASE4_ADMIN.username,
       BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
@@ -38,7 +39,7 @@ test("SaaS demo seeds reusable customer accounts, isolated data, and read-only s
     const checkpoint: DemoState = JSON.parse(await readFile(statePath, "utf8"));
     const end = Math.floor(Date.now() / 5000) * 5000;
     for (const customer of Object.values(checkpoint.customers)) {
-      customer.history = { next: end - 120_000, end, complete: false };
+      customer.history = { next: end - 300_000, end, complete: false };
     }
     await writeFile(statePath, JSON.stringify(checkpoint));
     const first = await run("seed");

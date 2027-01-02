@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { readFile, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import postgres from "postgres";
+import { prepareDemoProducer } from "./demo-producer";
 import { FullStackFixture, PHASE4_ADMIN } from "./full-stack-fixture";
 import storageSchema from "../lib/storage/schema.json";
 
@@ -119,10 +120,7 @@ for (const interrupted of [false, true])
         "/api/control/query-keys",
         { name: "Demo Grafana" },
       );
-      await mkdir(path.join(sandbox, "scripts"));
-      for (const file of ["demo.mjs", "demo-game.mjs", "demo-dashboards.mjs"]) {
-        await writeFile(path.join(sandbox, "scripts", file), await readFile(new URL(`../../../scripts/${file}`, import.meta.url), "utf8"));
-      }
+      await prepareDemoProducer(sandbox);
       const runSeed = async (args: string[]) => {
         const seed = Bun.spawn(["node", "scripts/demo.mjs", "seed", ...args], {
           cwd: sandbox,
@@ -131,6 +129,7 @@ for (const interrupted of [false, true])
             BAYOU_CONTROL_PLANE_URL: fixture.controlOrigin,
             BAYOU_PUBLIC_URL: fixture.controlOrigin,
             BAYOU_ENGINE_ADDR: new URL(fixture.engineOrigin).host,
+            BAYOU_INGEST_ENDPOINT: fixture.ingestEndpoint,
             BAYOU_ADMIN_USERNAME: PHASE4_ADMIN.username,
             BAYOU_ADMIN_PASSWORD: PHASE4_ADMIN.password,
             BAYOU_DEMO_QUERY_KEY: query.key,

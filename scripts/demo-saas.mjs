@@ -10,6 +10,7 @@ import {
   ensureDemoCatalog,
   ensureIngestionKey,
   seedDemoHistory,
+  handleDemoInterruption,
   postDemoTick,
   login,
   verifyDemoCatalog,
@@ -156,5 +157,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!command || flags.some(flag => process.argv[2] !== "seed" || flag !== "--no-events")) {
     throw new Error("usage: node scripts/demo-saas.mjs <seed|accounts|traffic> [--no-events (seed only)]");
   }
-  await command({ events: !flags.includes("--no-events") });
+  await command({ events: !flags.includes("--no-events") }).catch(handleDemoInterruption);
 }

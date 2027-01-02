@@ -71,12 +71,12 @@ services:
     environment:
       BAYOU_DEMO_MODE: "1"
       BAYOU_ENGINE_ADDR: 0.0.0.0:8080
+      BAYOU_ENGINE_GRPC_ADDR: 127.0.0.1:9090
       BAYOU_CONTROL_PLANE_URL: http://127.0.0.1:3100
       BAYOU_ENGINE_SYNC_TOKEN: ${TRY_SYNC_TOKEN}
       BAYOU_VALIDATION_INGEST_TOKEN: ${TRY_VALIDATION_TOKEN}
 
   traffic:
-    image: node:22-bookworm-slim
     network_mode: service:web
     depends_on:
       engine: {condition: service_started}
@@ -86,6 +86,7 @@ services:
       - state:/demo/.demo
       - provisioning:/demo/docker/grafana/provisioning
     environment:
+      BAYOU_INGEST_ENDPOINT: 127.0.0.1:9090
       BAYOU_CONTROL_PLANE_URL: http://127.0.0.1:3100
       BAYOU_PUBLIC_URL: http://127.0.0.1:${TRY_WEB_PORT:-13100}
       BAYOU_ADMIN_USERNAME: admin
@@ -96,9 +97,7 @@ services:
       - -ec
       - |
         rm -f /tmp/ready
-        node scripts/demo.mjs seed --hour
-        touch /tmp/ready
-        exec node scripts/demo.mjs traffic
+        exec node scripts/demo.mjs trial
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 3s

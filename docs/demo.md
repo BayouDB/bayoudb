@@ -4,9 +4,9 @@ For prebuilt images use the [quickstart](https://bayoudb.github.io/bayoudb/docs/
 
 ## Publishing the Docker trial
 
-[Demo images](../.github/workflows/demo-images.yml) runs on relevant pushes to `main` or manually on that branch. Native amd64 and arm64 jobs push the three application images as separate tags of `ghcr.io/bayoudb/bayoudb-demo`. The workflow token needs package write access. On first publication, an organization admin must set the [package visibility](https://github.com/orgs/BayouDB/packages/container/bayoudb-demo/settings) to **Public** for anonymous pulls.
+[Demo images](../.github/workflows/demo-images.yml) runs on relevant pushes to `main` or manually on that branch. Native amd64 and arm64 jobs push the web, engine, Grafana and traffic images as separate tags of `ghcr.io/bayoudb/bayoudb-demo`. The workflow token needs package write access. On first publication, an organization admin must set the [package visibility](https://github.com/orgs/BayouDB/packages/container/bayoudb-demo/settings) to **Public** for anonymous pulls.
 
-Each [installer image](../docker/Dockerfile.demo) returns a tar archive containing the launcher, simulator and Compose files. Its image overlay pins the matching application digests. The source checkout has a build overlay instead. Each platform starts the packaged stack and checks the provisioned Grafana datasource. Only after both pass does the workflow publish the combined `latest` and `sha-<commit>` tags. Keep the referenced application images available for users who resume older trials.
+Each [installer image](../docker/Dockerfile.demo) returns a tar archive containing the launcher, simulator and Compose files. Its image overlay pins the matching application and Node producer digests. The source checkout has a build overlay instead. Each platform starts the packaged stack and checks the provisioned Grafana datasource. Only after both pass does the workflow publish the combined `latest` and `sha-<commit>` tags. Keep the referenced application images available for users who resume older trials.
 
 To verify public access from a signed-out Docker client, run `docker pull ghcr.io/bayoudb/bayoudb-demo:latest` and try the website command in a new directory. To inspect a release before starting, run `docker run --rm --network none ghcr.io/bayoudb/bayoudb-demo:sha-<commit> | tar -tf -` with the full commit hash.
 
@@ -21,11 +21,12 @@ This overrides the engine port from `BAYOU_ENGINE_ADDR` for one run. The test
 sender, demo traffic and advertised ingest URL use the chosen port. The saved
 port in `.env` and the console and Grafana ports stay unchanged.
 
-Historical seeding uses bounded batches with four committed requests in flight.
-A local comparison measured about 3× faster backfill with identical stored
-counts, sums, and distinct-player counts; see the
-[backfill benchmark](benchmarks/demo-backfill-2026-10-17.md). This applies
-automatically on the next startup, including `--saas`.
+The contributor demo, SaaS tenants and Docker trial backfill history through
+the TypeScript gRPC ingestion client. The launchers configure the local endpoint
+automatically. The Docker trial keeps gRPC inside the shared network namespace.
+Snapshot readiness probes and live ticks use HTTP. See the
+[original batching benchmark](benchmarks/demo-backfill-2026-10-17.md) for the
+choice of request size and concurrency.
 
 For SDK ingestion, copy `BAYOU_INGEST_KEY` and set `BAYOU_INGEST_ENDPOINT` to the gRPC
 address printed at startup. Disable TLS in the SDK and run it on the demo host.
@@ -307,11 +308,20 @@ are untouched. Keep `.demo/state.json` (and `.demo/saas-state.json` for SaaS)
 alongside the database: they hold credentials, fixture IDs, and history progress.
 Seed and traffic should each run in only one process per demo state file.
 
-The producer waits for the complete authored snapshot, then fills history
-requests up to 8,000 events or 8 MiB of JSON and sends up to four concurrently.
-Whole five-second ticks stay together. Each fully acknowledged wave checkpoints
-the next tick; the console reports committed progress and events/second every
-five seconds while backfilling. The same batching applies to SaaS tenants.
+After the complete authored snapshot arrives, up to six Node workers generate
+history and send it over gRPC. Each slot handles 40 whole five-second ticks at
+a time, splitting requests at 8,000 events or 8 MiB of JSON. As soon as a slot
+finishes, it takes the next interval. The checkpoint advances only through
+consecutive acknowledged intervals. The console reports committed progress
+and events/second every five seconds during scheduling.
+
+Regular and SaaS demos default to at most two slots per available CPU, capped
+at 4, 8, 16 or 32 slots for hosts with under 6, 12, 24 or at least 24 GiB
+respectively. Set `BAYOU_DEMO_BACKFILL_CONCURRENCY` to an integer from 1 to 64
+to override the default. Lower values reduce peak memory and the amount of
+history in flight. For example, run
+`BAYOU_DEMO_BACKFILL_CONCURRENCY=8 just demo --engine-port 8088`.
+
 A completed window is never replayed on restart. The simulator fills only the unattempted
 tail after its saved cursor, capped at the most recent day, so restarting after
 a long pause still opens populated dashboards. Live attempts are checkpointed
@@ -324,16 +334,19 @@ recorded populations. After updating an older simulator, use comparison windows
 wholly after the restart to inspect the new population model; old fixed IDs and
 new lifecycle IDs cannot form a meaningful cross-model retention comparison.
 
-A data POST is never automatically retried. A partial write, lost response, or
-interrupted checkpoint may have already committed some rows. An unfinished
-`history.pending` stops reseeding to prevent silent double counting. Its `end`
-records the exclusive end of the uncertain wave, starting at `history.next`;
-any of its requests may have committed. For a
-throwaway demo, use the documented full reset (`just demo-down --volumes`) and
-remove the demo state files before starting over; this deletes all local demo
-storage. To preserve other data, inspect the failed batch before editing its
-checkpoint; skipping that interval leaves an honest gap. Never blindly clear the
-pending flag and replay an uncertain batch.
+Press Ctrl-C once to stop. The producer lets outstanding writes finish before
+exiting. Run the same demo command to resume. If shutdown interrupts a write
+or its checkpoint, startup prints the uncertain time range and continues at
+its exclusive end. The uncertain range spans at most twice the slot count
+× 200 seconds of simulated history. Some or all of it may already be stored. Replaying
+the interval could double-count events that already reached ClickHouse.
+
+A delivery failure outside shutdown marks `history.pending.failed` and stops
+automatic recovery. Inspect the failed interval before editing the checkpoint
+in `.demo/state.json` or the relevant customer in `.demo/saas-state.json`.
+After fixing the cause, remove only the `failed` field to skip that interval
+on restart. Keep `pending.end` intact. Never replay an uncertain interval by
+clearing `pending` alone.
 
 Sources: `scripts/demo-game.mjs` defines payloads and catalog drafts;
 `scripts/demo-dashboards.mjs` defines dashboards; `scripts/demo.mjs` coordinates

@@ -357,6 +357,7 @@ demo *args: check-tools
     echo "==> Installing dependencies"
     (cd {{web_dir}} && bun install --frozen-lockfile)
     (cd apps/grafana-datasource && bun install --frozen-lockfile)
+    if $demo_events; then just build-demo-sdk; fi
     just migrate
     just auth-bootstrap
     just storage-bootstrap
@@ -428,6 +429,9 @@ demo *args: check-tools
         sleep 2
     done
 
+    grpc_addr="$(sed -n 's/^Demo gRPC ingest listening on //p' .demo/logs/engine.log | tail -n 1)"
+    [ -n "$grpc_addr" ] || { echo "missing gRPC ingest address; see .demo/logs/engine.log"; exit 1; }
+    export BAYOU_INGEST_ENDPOINT="$grpc_addr"
     node scripts/demo.mjs seed "${seed_args[@]}"
     if $demo_saas; then node scripts/demo-saas.mjs seed "${seed_args[@]}"; fi
 
@@ -450,8 +454,6 @@ demo *args: check-tools
     query_port="$(sed -n 's/^Query gRPC listening on port //p' .demo/logs/query-grpc.log | tail -n 1)"
     [ -n "$query_port" ] || { echo "query gRPC did not start; see .demo/logs/query-grpc.log"; exit 1; }
     echo "  gRPC query      127.0.0.1:${query_port}  (BAYOU_QUERY_ENDPOINT, use BAYOU_DEMO_QUERY_KEY from .env, disable TLS)"
-    grpc_addr="$(sed -n 's/^Demo gRPC ingest listening on //p' .demo/logs/engine.log | tail -n 1)"
-    [ -n "$grpc_addr" ] || { echo "missing gRPC ingest address; see .demo/logs/engine.log"; exit 1; }
     echo "  gRPC ingest     ${grpc_addr}  (BAYOU_INGEST_ENDPOINT; local only, disable TLS in the SDK)"
     echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
     if $demo_https; then
@@ -669,7 +671,7 @@ test-grafana-equations-live:
     cd {{web_dir}} && bun run scripts/grafana-equation-live.ts
 
 # Verify every game-demo panel and render all three dashboards in a running Grafana.
-test-game-demo-live:
+test-game-demo-live: build-demo-sdk
     cd apps/grafana-datasource && bun run build
     cd {{web_dir}} && bun --env-file ../../.env ../grafana-datasource/scripts/game-demo-live.mjs
 
@@ -732,3 +734,7 @@ query-grpc:
     set -euo pipefail
     {{dev_env}}
     (cd {{web_dir}} && bun run query:grpc)
+
+# Compile the Node producer for demo history.
+build-demo-sdk:
+    cd sdks/typescript && bun install --frozen-lockfile && bun run build

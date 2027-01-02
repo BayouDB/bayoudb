@@ -52,15 +52,19 @@ Both authenticated ingest POST routes — `/ingest` and `/ingest/validation` —
 - Flush thresholds (how long ClickHouse waits to accumulate a batch) are tunable later.
 - **Producers are advised to batch.** Cheaper per event on both sides.
 
-The demo history producer fills requests to at most 8,000 events or 8 MiB of
-JSON, preserving whole five-second simulation ticks, and submits up to four
-requests concurrently. This amortizes committed-acknowledgement waits without
-changing the engine's delivery contract. Before submitting a wave it persists
-an uncertain interval; it advances the cursor only after every request in that
-wave succeeds. It drains all outstanding requests on failure and never retries
-data automatically. An interrupted wave requires explicit recovery because
-some of its requests may already have committed. Live traffic retains its
-five-second cadence. This producer choice is derived from the ClickHouse
+The demo history producer distributes contiguous time ranges to Node workers.
+Each worker generates and serializes events locally and reuses its TypeScript
+gRPC client. The coordinator persists the attempted range before dispatch,
+refills available slots independently, and advances the durable cursor only
+over contiguous committed or nothing-to-write receipts. Explicit SDK flushes
+seal each request. A bounded reorder window prevents one slow write from
+holding an unbounded span of later results behind it.
+
+On interruption or error the producer stops admitting work and drains the
+active requests. Restart warns and skips an uncertain interval left by shutdown
+to avoid double counting. Delivery errors observed before shutdown require
+explicit recovery. No data requests are automatically retried.
+Live traffic retains its five-second cadence. This producer choice is derived from the ClickHouse
 `insert-batch-size` and `insert-async-small-batches` guidance: batch available
 history, bound concurrency, and retain `wait_for_async_insert=1`.
 

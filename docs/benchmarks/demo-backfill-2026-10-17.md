@@ -1,7 +1,9 @@
 # Demo startup backfill
 
-The history producer now batches up to 8,000 events / 8 MiB of decoded JSON and
-waits for up to four committed requests concurrently. Previously it sent one
+This historical measurement predates the [rolling gRPC producer](demo-backfill-2027-01-01.md).
+
+The October history producer batched up to 8,000 events / 8 MiB of decoded JSON and
+waited for up to four committed requests concurrently. Previously it sent one
 minute of history per request, serially. Neither the event population nor the
 ClickHouse acknowledgement mode changes. The regular and SaaS demos share this
 producer.

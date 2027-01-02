@@ -3,6 +3,7 @@ FROM golang:1.27.2-bookworm AS plugin
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /plugin
 COPY apps/grafana-datasource/go.mod apps/grafana-datasource/go.sum ./
+COPY sdks/go/ /sdks/go/
 RUN go mod download
 COPY apps/grafana-datasource/package.json apps/grafana-datasource/bun.lock ./
 RUN bun install --frozen-lockfile

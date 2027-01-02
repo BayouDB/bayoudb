@@ -12,11 +12,12 @@
 // Demo credentials are real credentials for the running deployment. They are
 // stored in git-ignored files rather than committed as constants.
 
+import { Worker } from "node:worker_threads";
 import { randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
-import { networkInterfaces } from "node:os";
+import { availableParallelism, networkInterfaces, totalmem } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -359,7 +360,7 @@ export async function ingest(apiKey, events, diagnostics = false) {
   return result;
 }
 
-/** Only empty readiness probes are retried; replaying a failed data POST can double counts. */
+/** Only empty readiness probes are retried; replaying a failed publish can double counts. */
 export async function waitForDemoSnapshot(apiKey, timeoutMillis = 90_000) {
   const deadline = Date.now() + timeoutMillis;
   for (;;) {
@@ -376,10 +377,10 @@ export async function waitForDemoSnapshot(apiKey, timeoutMillis = 90_000) {
 }
 
 // Leave headroom below the engine's 10,000-event / 16 MiB admission limits.
-// Four bounded requests overlap extraction and committed ClickHouse flush waits.
+// Fixed time slices let independent workers generate whole ticks without copying payloads.
 const HISTORY_BATCH_EVENTS = 8_000;
 const HISTORY_BATCH_BYTES = 8 * 1024 * 1024;
-const HISTORY_CONCURRENCY = 4;
+const HISTORY_SLICE = 40 * TICK_MS;
 
 export function* demoHistoryBatches(start, end, scale = 1) {
   let events = [], bytes = 2;
@@ -389,7 +390,7 @@ export function* demoHistoryBatches(start, end, scale = 1) {
     if (tick.length > HISTORY_BATCH_EVENTS || tickBytes + 2 > HISTORY_BATCH_BYTES) {
       throw new Error("One demo tick exceeds the history batch limits");
     }
-    if (events.length && (events.length + tick.length > HISTORY_BATCH_EVENTS
+    if (events.length && ((at - start) % HISTORY_SLICE === 0 || events.length + tick.length > HISTORY_BATCH_EVENTS
       || bytes + 1 + tickBytes > HISTORY_BATCH_BYTES)) {
       yield { events, next: at };
       events = []; bytes = 2;
@@ -400,14 +401,145 @@ export function* demoHistoryBatches(start, end, scale = 1) {
   if (events.length) yield { events, next: end };
 }
 
-/**
- * The initial historical window is fixed and checkpointed after each acknowledged
- * wave. Completed history is never replayed; restarts fill only unattempted gaps.
- * A failed/ambiguous data POST stops the seed; the operator decides how to recover.
- */
-export async function seedDemoHistory(apiKey, state, save, scale = 1, now = Date.now(), historyMs = HISTORY_MS) {
+export async function historyClient(apiKey, concurrency) {
+  // Both launchers run the producer in the engine's network namespace.
+  const endpoint = process.env.BAYOU_INGEST_ENDPOINT;
+  if (!/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(endpoint) || Number(endpoint.split(":")[1]) > 65535) {
+    throw new Error("Demo backfill requires BAYOU_INGEST_ENDPOINT=127.0.0.1:PORT");
+  }
+  // env, host, traffic and --no-events run without an installed SDK.
+  const { IngestClient } = await import("../sdks/typescript/dist/index.js");
+  return new IngestClient({
+    apiKey, endpoint, tls: false, httpProxy: false, ack: "committed",
+    batching: {
+      maxEvents: HISTORY_BATCH_EVENTS, maxBytes: HISTORY_BATCH_BYTES,
+      concurrency, queueEvents: concurrency * HISTORY_BATCH_EVENTS,
+      queueBytes: concurrency * HISTORY_BATCH_BYTES,
+      // Each pre-sized batch is sealed explicitly below.
+      lingerMs: 30_000,
+    },
+  });
+}
+
+async function publishHistory(client, events) {
+  const receipts = await client.publishMany(events);
+  if (receipts.length !== events.length || receipts.some(r => r.status !== "committed" && r.status !== "nothing_to_write")) {
+    throw new Error("Demo gRPC backfill did not receive committed acknowledgements");
+  }
+}
+
+// A flush barrier may wait for earlier RPCs. Report receipt errors immediately
+// while still draining both operations before releasing the slot.
+export async function publishSlice(client, { start, end, scale }, fail) {
+  let count = 0;
+  for (const { events } of demoHistoryBatches(start, end, scale)) {
+    async function observe(operation) {
+      try { await operation(); }
+      catch (error) { fail(error); throw error; }
+    }
+    const results = await Promise.allSettled([
+      observe(() => publishHistory(client, events)),
+      observe(() => client.flush()),
+    ]);
+    const failure = results.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
+    count += events.length;
+  }
+  return count;
+}
+
+function historyWorker(apiKey, concurrency, fail) {
+  const worker = new Worker(new URL("./demo-history-worker.mjs", import.meta.url), {
+    workerData: { apiKey, concurrency },
+  });
+  const jobs = new Map();
+  const ready = Promise.withResolvers();
+  const exited = Promise.withResolvers();
+  let stopped, closing = false;
+  function crash(error) {
+    stopped = error;
+    ready.resolve();
+    fail(error);
+    for (const job of jobs.values()) job.reject(error);
+    jobs.clear();
+  }
+  worker.on("error", crash);
+  worker.on("exit", code => {
+    exited.resolve();
+    if (!stopped && (!closing || code || jobs.size)) crash(new Error(`Demo history worker exited with code ${code}`));
+  });
+  worker.on("message", ({ start, error, count, failedAt, ready: initialized }) => {
+    if (stopped) return;
+    if (initialized) return ready.resolve();
+    if (failedAt !== undefined) return fail(error, failedAt);
+    const job = jobs.get(start);
+    jobs.delete(start);
+    if (error) job.reject(error);
+    else job.resolve(count);
+  });
+  return {
+    ready: ready.promise,
+    run(slice) {
+      if (stopped) throw stopped;
+      return new Promise((resolve, reject) => {
+        jobs.set(slice.start, { resolve, reject });
+        worker.postMessage(slice);
+      });
+    },
+    async close() {
+      closing = true;
+      if (!stopped) worker.postMessage(null);
+      await exited.promise;
+      if (stopped) throw stopped;
+    },
+  };
+}
+
+class DemoInterrupted extends Error {
+  constructor(signal) {
+    super("Demo backfill interrupted");
+    this.exitCode = signal === "SIGINT" ? 130 : 143;
+  }
+}
+
+export function handleDemoInterruption(error) {
+  if (!(error instanceof DemoInterrupted)) throw error;
+  process.exitCode = error.exitCode;
+}
+
+// A hard stop can lose the receipt after ClickHouse committed. Resume at the
+// first unattempted tick, never by replaying a potentially committed wave.
+function resumeInterruptedHistory(history) {
+  if (!history || history.pending === undefined) return;
+  const { next, end, pending } = history;
+  const until = pending?.end;
+  if (history.complete !== false || ![next, until, end].every(at =>
+    Number.isSafeInteger(at) && at >= 0 && at <= 8.64e15 && at % TICK_MS === 0)
+    || until <= next || until > end) {
+    throw new Error("Invalid demo history checkpoint. Inspect history.pending before resuming.");
+  }
+  if (pending.failed) throw new Error("A historical batch failed; refusing to replay it. See docs/demo.md recovery.");
+  console.warn(`==> Interrupted backfill: skipping uncertain interval [${new Date(next).toISOString()}, ${new Date(until).toISOString()}) to avoid duplicates. Some events may be missing.`);
+  history.next = until;
+  delete history.pending;
+}
+
+function historyConcurrency() {
+  const override = process.env.BAYOU_DEMO_BACKFILL_CONCURRENCY;
+  if (override !== undefined) return Number(override);
+  // The engine and ClickHouse usually share the host with the producer.
+  const memory = Math.min(totalmem(), process.constrainedMemory?.() || Infinity);
+  const gib = memory / 2 ** 30;
+  const limit = gib >= 24 ? 32 : gib >= 12 ? 16 : gib >= 6 ? 8 : 4;
+  return Math.min(limit, 2 * availableParallelism());
+}
+
+export async function seedDemoHistory(apiKey, state, save, scale = 1, now = Date.now(), historyMs = HISTORY_MS, openClient, concurrency = historyConcurrency()) {
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 64) {
+    throw new Error("BAYOU_DEMO_BACKFILL_CONCURRENCY must be an integer from 1 to 64");
+  }
   await waitForDemoSnapshot(apiKey);
-  if (state.history?.pending) throw new Error("A historical batch has an uncertain acknowledgement; refusing to replay it. See docs/demo.md recovery.");
+  resumeInterruptedHistory(state.history);
   const end = Math.floor(now / TICK_MS) * TICK_MS;
   if (state.history?.complete) {
     // Resume only the unattempted tail. After a long stop, one fresh window is
@@ -416,48 +548,133 @@ export async function seedDemoHistory(apiKey, state, save, scale = 1, now = Date
     if (next >= end) return 0;
     state.history = { next, end, complete: false };
   }
+  // Include downtime since the interrupted run. Otherwise the first live tick
+  // would advance lastTick past this tail and leave a permanent gap.
+  if (state.history && state.history.end < end) {
+    state.history.next = Math.max(state.history.next, end - historyMs);
+    state.history.end = end;
+  }
   state.history ??= { next: end - historyMs, end, complete: false };
   await save();
-  let count = 0;
-  const start = state.history.next;
+  const history = state.history;
+  const slices = Math.ceil((history.end - history.next) / HISTORY_SLICE);
+  const workers = [];
+  const stop = { interrupted: null, failure: null, failed: Promise.withResolvers() };
+  let stoppedAt = Infinity;
+  const interrupt = signal => {
+    if (stop.interrupted) return;
+    stoppedAt = performance.now();
+    stop.interrupted = new DemoInterrupted(signal);
+    console.log("==> Stopping backfill after outstanding writes finish");
+  };
+  const fail = (error, at = performance.now()) => {
+    if (at > stoppedAt || stop.failure) return;
+    stop.failure = error;
+    stop.failed.resolve();
+  };
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
+  try {
+    const width = Math.min(concurrency, slices);
+    const size = Math.min(width, availableParallelism(), 6);
+    if (openClient || width === 1) {
+      const client = await (openClient ?? historyClient)(apiKey, concurrency);
+      workers.push({ run: slice => publishSlice(client, slice, fail), close: () => client.close() });
+    } else {
+      for (let i = 0; i < size; i++) {
+        workers.push(historyWorker(apiKey, Math.ceil((width - i) / size), fail));
+      }
+    }
+    await Promise.all(workers.map(worker => worker.ready));
+    const count = await publishHistoryWindow(workers, width, history, save, scale, fail, stop);
+    if (stop.failure) throw stop.failure;
+    if (stop.interrupted) throw stop.interrupted;
+    return count;
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+    const results = await Promise.allSettled(workers.map(worker => worker.close()));
+    const closeError = results.find(result => result.status === "rejected");
+    if (closeError && !stop.failure && !stop.interrupted) throw closeError.reason;
+  }
+}
+
+// Only the coordinator mutates and persists history. Workers may finish in
+// any order, but restart must never replay a range that could have committed.
+async function publishHistoryWindow(workers, width, history, save, scale, fail, stop) {
+  const free = Array.from({ length: width }, (_, i) => workers[i % workers.length]).reverse();
+  const active = new Set();
+  const committed = new Map();
+  const start = history.next;
+  let cursor = start, count = 0;
   const started = performance.now();
   let lastProgress = started;
-  const batches = demoHistoryBatches(start, state.history.end, scale);
-  while (state.history.next < state.history.end) {
-    const wave = [];
-    for (let i = 0; i < HISTORY_CONCURRENCY; i++) {
-      const batch = batches.next();
-      if (batch.done) break;
-      wave.push(batch.value);
+  function advance() {
+    while (committed.has(history.next)) {
+      const next = committed.get(history.next);
+      committed.delete(history.next);
+      history.next = next;
     }
-    const next = wave.at(-1).next;
-    // Persist the entire uncertain interval before any POST. No concurrent
-    // worker mutates state, and no cursor advances past an unacknowledged wave.
-    state.history.pending = { end: next };
-    await save();
-    const results = await Promise.allSettled(wave.map(batch => ingest(apiKey, batch.events)));
-    const failure = results.find(result => result.status === "rejected");
-    if (failure) throw failure.reason; // All requests have settled; never retry.
-    delete state.history.pending;
-    count += wave.reduce((total, batch) => total + batch.events.length, 0);
-    state.history.next = next;
-    await save();
-    const elapsed = performance.now();
-    if (elapsed - lastProgress >= 5_000) {
-      const percent = Math.round(100 * (next - start) / (state.history.end - start));
-      const rate = Math.round(count * 1_000 / (elapsed - started));
-      console.log(`==> Backfill ${percent}%: ${count.toLocaleString("en-US")} events committed (${rate.toLocaleString("en-US")} events/s)`);
-      lastProgress = elapsed;
+    if (history.next === cursor) delete history.pending;
+    else {
+      history.pending = { end: cursor };
+      if (stop.failure) history.pending.failed = true;
     }
   }
-  state.history.complete = true;
-  await save();
+  try {
+    while (cursor < history.end && !stop.failure && !stop.interrupted) {
+      advance();
+      // Limit both active requests and the uncertain interval behind a straggler.
+      if (!free.length || cursor - history.next >= 2 * width * HISTORY_SLICE) {
+        await Promise.race([...active, stop.failed.promise]);
+        continue;
+      }
+      const end = Math.min(cursor + HISTORY_SLICE, history.end);
+      history.pending = { end };
+      await save();
+      if (stop.failure || stop.interrupted) break;
+      const worker = free.pop();
+      const slice = { start: cursor, end, scale };
+      cursor = end;
+      const task = worker.run(slice).then(events => {
+        committed.set(slice.start, end);
+        count += events;
+      }, error => fail(error)).finally(() => {
+        active.delete(task);
+        free.push(worker);
+      });
+      active.add(task);
+      const now = performance.now();
+      if (now - lastProgress >= 5000) {
+        const percent = Math.floor(100 * (history.next - start) / (history.end - start));
+        const rate = Math.round(count * 1000 / (now - started));
+        console.log(`==> Backfill ${percent}%: ${count.toLocaleString("en-US")} events committed (${rate.toLocaleString("en-US")} events/s)`);
+        lastProgress = now;
+      }
+    }
+  } finally {
+    // A receipt can already have failed while its flush or another RPC is
+    // still blocked. Serialize the failure marker before waiting on the rest.
+    const drained = Promise.all(active);
+    try {
+      await Promise.race([drained, stop.failed.promise]);
+      if (stop.failure && active.size) {
+        advance();
+        await save();
+      }
+    } finally {
+      await drained;
+      advance();
+      history.complete = history.next === history.end;
+      await save();
+    }
+  }
   return count;
 }
 
 export async function postDemoTick(apiKey, state, save, scale = 1, now = Date.now()) {
   const at = Math.floor(now / TICK_MS) * TICK_MS;
-  if (state.lastTick >= at) return;
+  if (state.lastTick >= at || (state.history?.complete && at < state.history.end)) return;
   // Checkpoint the attempt before sending: a lost live response leaves a gap,
   // never a tick that restart catch-up silently sends for a second time.
   state.lastTick = at;
@@ -555,7 +772,7 @@ async function seed({ events = true, hour = false } = {}) {
   const save = () => writeState(state);
   await save();
   if (events) {
-    console.log("==> Waiting for the complete game-metric snapshot; backfilling bounded event batches");
+    console.log("==> Waiting for the complete game-metric snapshot; backfilling bounded event batches over gRPC");
     const count = await seedDemoHistory(key.apiKey, state, save, 1, Date.now(), hour ? 3_600_000 : HISTORY_MS);
     await postDemoTick(key.apiKey, state, save);
     console.log(`==> Ingested ${count} historical game events (acknowledged history is reused on restart)`);
@@ -588,7 +805,14 @@ async function printIngestionKey() {
   console.log(ingestionKey);
 }
 
-const commands = { env: ensureEnv, host: printHost, seed, "ingestion-key": printIngestionKey, traffic };
+// Run as the Docker trial's foreground process so SIGTERM reaches the seed.
+async function trial() {
+  await seed({ hour: true });
+  await writeFile("/tmp/ready", "");
+  await traffic();
+}
+
+const commands = { trial, env: ensureEnv, host: printHost, seed, "ingestion-key": printIngestionKey, traffic };
 const invokedAsScript = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedAsScript) {
@@ -598,5 +822,5 @@ if (invokedAsScript) {
     console.error(`usage: node scripts/demo.mjs <${Object.keys(commands).join("|")}> [--no-events (seed only)] [--hour (seed only)]`);
     process.exit(2);
   }
-  await command({ events: !flags.includes("--no-events"), hour: flags.includes("--hour") });
+  await command({ events: !flags.includes("--no-events"), hour: flags.includes("--hour") }).catch(handleDemoInterruption);
 }

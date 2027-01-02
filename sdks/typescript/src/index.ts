@@ -21,6 +21,8 @@ export interface ClientOptions {
   ack?: "committed" | "buffered";
   timeoutMs?: number;
   tls?: boolean;
+  /** Set false to bypass proxy environment variables for this channel. */
+  httpProxy?: boolean;
   caCertificates?: Buffer;
   compression?: boolean;
 }
@@ -208,6 +210,7 @@ export class IngestClient {
         : grpc.credentials.createSsl(config.caCertificates),
       {
         "grpc.enable_retries": 0,
+        "grpc.enable_http_proxy": config.httpProxy === false ? 0 : 1,
         "grpc.max_receive_message_length": 64 << 20,
         "grpc.default_compression_algorithm": config.compression
           ? grpc.compressionAlgorithms.gzip

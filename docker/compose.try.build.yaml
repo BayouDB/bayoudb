@@ -12,3 +12,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.grafana-demo
+  traffic:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.traffic

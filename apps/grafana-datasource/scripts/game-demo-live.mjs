@@ -27,6 +27,7 @@ const fixture = await FullStackFixture.start();
 try {
   process.env.BAYOU_CONTROL_PLANE_URL = fixture.controlOrigin;
   process.env.BAYOU_PUBLIC_URL = fixture.controlOrigin;
+  process.env.BAYOU_INGEST_ENDPOINT = fixture.ingestEndpoint;
   process.env.BAYOU_ENGINE_ADDR = new URL(fixture.engineOrigin).host;
   const cookie = await fixture.login();
   const namespaceId = await fixture.defaultNamespaceId(cookie);
