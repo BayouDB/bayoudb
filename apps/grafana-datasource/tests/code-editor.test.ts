@@ -14,7 +14,7 @@ const id = "018f47a8-20cf-7af7-8f14-4fe57df0f002";
 const newId = "018f47a8-20cf-7af7-8f14-4fe57df0f003";
 const metric: BayouMetricDefinitionMetadata = { kind: "metric", definitionId: id, namespaceId: ns.id, name: "User latency", description: null, currentVersion: 3,
   versions: [{ definitionId: id, sourceVersionId: newId, valueType: "numeric", granularitySeconds: 60, version: 3,
-    labels: [{ name: "region", path: "region" }, { name: "platform", path: "platform" }] }] };
+    labels: [{ name: "region", path: "region" }, { name: "platform", path: "platform" }, { name: "not", path: "not" }] }] };
 const derived: BayouDerivedDefinitionMetadata = { kind: "derived_metric", definitionId: id, namespaceId: ns.id, name: "Saved share",
   status: "current", description: null, currentVersion: 2, minimumGranularitySeconds: 60, dimensions: [{ id: "current", name: "current" }], outputUnit: "%", formulaSummary: "A / B", dependencyIssues: [] };
 const history: BayouDerivedVersionMetadata[] = [{ version: 1, sourceVersionId: newId, status: "current", minimumGranularitySeconds: 60,
@@ -93,6 +93,9 @@ test("bayouQLCompletion preserves selectors' following version and predicates wh
   const statements = [
     ['namespace ', '"Prod', '', '\nmetric "User latency" @3 {region in (EU)} select avg()', ns.name, '"Production"'],
     ['namespace ', '"Prod', '', ' metric "User latency" @3 {region in (EU)} select avg()', ns.name, '"Production"'],
+    ['namespace ', '"Prod', 'uction metric"', ' metric "User latency" select avg()', ns.name, '"Production"'],
+    ['namespace ', '"Prod', 'uction derived"', ' derived "Saved share" range', ns.name, '"Production"'],
+    ['namespace ', '"Prod', '', ' metric "derived" select avg()', ns.name, '"Production"'],
     ['namespace Production\nderived ', '"Sav', '', ' @1 {region in (EU)} range', derived.name, '"Saved share"'],
     ['namespace Production\nmetric ', '"Us', '', ' @3 {region in (EU)}\nselect avg()', metric.name, '"User latency"'],
     ['namespace Production\nmetric ', '"Us', '', ' @3 {region in ("EU")}\nselect avg()', metric.name, '"User latency"'],
@@ -152,6 +155,30 @@ test("bayouQLCompletion distinguishes format arguments from a borrowed predicate
   }
 });
 
+test("bayouQLCompletion preserves later predicates and EOF after formatted variables", async () => {
+  const { at } = completions();
+  const head = 'namespace Production derived "Saved share" {current in (';
+  const partial = "${reg";
+  const cursor = head.length + partial.length;
+  for (const tail of ["ion:join:,), platform in (${platform})}", "ion:join:,), platform in (EU)}", "ion:join:,), platform in (EU}"]) {
+    expect(await at(head + partial + tail, cursor)).toBeNull();
+  }
+  expect(await at(`${head}[[region:join:,), platform in ([[platform]])}`, cursor)).toBeNull();
+  const source = head + partial + "ion:join:,)}";
+  const result = await at(source, cursor);
+  expect(result?.options.map(option => option.label)).toContain("${region}");
+  expect(result?.to).toBe(cursor);
+
+  for (const tail of ["ion:join:)}", "ion:join:),}", "ion:join:[[,}"]) {
+    const suffix = "), platform in (${platform})}";
+    const complete = head + partial + tail + suffix;
+    expect(parseBayouQL(complete).ok).toBe(true);
+    const suggestion = await at(complete, cursor);
+    expect(suggestion?.options.map(option => option.label)).toContain("${region}");
+    expect(complete.slice(suggestion!.to)).toBe(suffix);
+  }
+});
+
 test("bayouQLCompletion discovers scoped literal values and dashboard-variable references in an incomplete predicate", async () => {
   const { at, values } = completions();
   const prefix = 'namespace "Production"\nlet A = metric "User latency" @3 {platform in ("desktop", "mobile"), region not in (';
@@ -160,6 +187,16 @@ test("bayouQLCompletion discovers scoped literal values and dashboard-variable r
     filters: [{ label: "platform", op: "in", values: ["desktop", "mobile"] }] }, label: "region", valueType: "numeric" }]);
   expect((await at(prefix + "${reg"))?.options[0]?.label).toBe("${region}");
   expect((await at(prefix + "[[reg"))?.options[0]?.label).toBe("[[region]]");
+});
+
+test("bayouQLCompletion distinguishes the label named not from the negation operator", async () => {
+  const { at, values } = completions();
+  const head = 'namespace Production metric "User latency" {';
+  for (const predicate of ["not in (", "platform in (desktop), not in (", "region not in (", "not not in ("]) {
+    const source = head + predicate + ")} select avg()";
+    expect((await at(source, head.length + predicate.length))?.options.map(option => option.label)).toContain("android");
+  }
+  expect(values.map(({ label }) => label)).toEqual(["not", "not", "region", "not"]);
 });
 
 test("bayouQLCompletion uses historical derived dimensions, not the current definition", async () => {
@@ -178,6 +215,26 @@ test("bayouQLCompletion uses the selected derived version's analysis time mode f
   expect(values[0]?.target).toMatchObject({ version: { mode: "number", number: 1 }, discoveryTimeMode: "series" });
   expect((await at(`${prefix}@current {current in (`))?.options.map(option => option.label)).toContain("android");
   expect(values[1]?.target).toMatchObject({ version: { mode: "number", number: 2 }, discoveryTimeMode: "range" });
+});
+
+test("bayouQLCompletion only discovers label values for queryable derived shapes", async () => {
+  const issue = { slot: 0, alias: "a", issue: "unavailable" as const };
+  const head = 'namespace Production derived "Saved share" ';
+  const unavailable = completions();
+  unavailable.datasource.getQueryDefinitions = async () => [{ ...derived, dependencyIssues: [issue] }];
+  unavailable.datasource.getDerivedVersions = async () => history.map(version => ({ ...version, dependencyIssues: [issue] }));
+  for (const source of [`${head}@current {current in (`, `${head}@1 {"historical grouping" in (`]) {
+    expect((await unavailable.at(source))?.options.map(option => option.label)).toEqual(["$region", "$ns"]);
+  }
+  expect(unavailable.values).toEqual([]);
+
+  const queryable = completions();
+  queryable.datasource.getQueryDefinitions = async () => [{ ...derived, status: "disabled", dependencyIssues: [{ ...issue, issue: "disabled" }] }];
+  queryable.datasource.getDerivedVersions = async () => history.map(version => ({ ...version, status: "disabled", dependencyIssues: [{ ...issue, issue: "superseded" }] }));
+  for (const source of [`${head}@current {current in (`, `${head}@1 {"historical grouping" in (`]) {
+    expect((await queryable.at(source))?.options.map(option => option.label)).toContain("android");
+  }
+  expect(queryable.values.map(({ target }) => target.version)).toEqual([{ mode: "number", number: 2 }, { mode: "number", number: 1 }]);
 });
 
 test("prepareBayouQL refuses a derived selector that changes during historical metadata discovery", async () => {
@@ -435,8 +492,10 @@ test("bayouQLCompletion replaces existing function calls without touching the su
     { prefix: metricPrefix, partial: "av", suffix: "() by (region)", label: "avg()", expectedTail: " by (region)" },
     { prefix: metricPrefix, partial: "", suffix: "() by (region)", label: "avg()", expectedTail: " by (region)" },
     { prefix: metricPrefix, partial: "", suffix: "avg() by (region)", label: "sum()", expectedTail: " by (region)" },
+    { prefix: metricPrefix, partial: "", suffix: "av() by (region)", label: "avg()", expectedTail: " by (region)" },
     { prefix: `${metricPrefix}sum(), `, partial: "per", suffix: " (0.5, 0.95) range", label: "percentiles(0.99)", expectedTail: " range" },
     { prefix: analysisPrefix, partial: "tre", suffix: "(A) slope every 5m", label: "trend(A) slope", expectedTail: " every 5m" },
+    { prefix: analysisPrefix, partial: "", suffix: "tre(A) slope every 5m", label: "trend(A) slope", expectedTail: " every 5m" },
     { prefix: analysisPrefix, partial: "", suffix: "(A) line every 5m", label: "trend(A) slope", expectedTail: " every 5m" },
     { prefix: analysisPrefix, partial: "tre", suffix: '(A) time_to_threshold threshold - 1.25e+2 every 5m legend "slope"', label: "trend(A) slope", expectedTail: ' every 5m legend "slope"' },
   ];
@@ -482,6 +541,8 @@ test("bayouQLCompletion consumes analysis arguments before the real time mode an
     ["set", '(A, B) difference identity "every"', ' every 5m legend "Window"', "set(A, B) intersection", "series"],
     ["set", '(A, B) jaccard identity $region', ' legend "Variable identity"', "set(A, B) intersection", "series"],
     ["set", '(A, B) jaccard identity ${region:join:,}', ' legend "Formatted identity"', "set(A, B) intersection", "series"],
+    ["set", '(A, B) union identity ${__user.login}', ' range', "set(A, B) intersection", "range"],
+    ["set", '(A, B) union identity [[__user.login]]', ' range', "set(A, B) intersection", "range"],
     ["slo", '(A, B) burn_rate objective +.9e+0', ' range legend "SLO"', "slo(A, B) compliance objective 0.99", "range"],
     ["correlation", '(A, B)', ' every 5m legend range', "correlation(A, B)", "series"],
   ] as const) {
@@ -495,6 +556,9 @@ test("bayouQLCompletion consumes analysis arguments before the real time mode an
   const source = head + 'set(A, B) intersection identity range unexpected legend "Still here"';
   const result = await at(source, head.length + "set".length);
   expect(source.slice(result!.to)).toBe(' unexpected legend "Still here"');
+  for (const identity of ['${reg range legend "${region}"', '${region:join:, range legend "text } inside"']) {
+    expect(await at(`${head}set(A, B) union identity ${identity}`, head.length + "set".length)).toBeNull();
+  }
 });
 
 test("bayouQLCompletion replaces a number next to a time keyword", async () => {
