@@ -4,8 +4,8 @@ import { EditorState, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { MAX_QUERY_SERIES } from "../../web/lib/query/contract";
-import { MAX_ANALYSIS_LEGEND_LENGTH, MAX_FORMULA_LEGEND_LENGTH } from "../src/alert-contract";
+import { MAX_LABEL_FILTERS, MAX_QUERY_SERIES } from "../../web/lib/query/contract";
+import { MAX_ANALYSIS_LEGEND_LENGTH, MAX_FORMULA_LEGEND_LENGTH, TOP_VALUES_CATEGORY_LABEL } from "../src/alert-contract";
 import { FormulaAutoRun } from "../src/auto-run";
 import type { LabelDiscoveryTarget } from "../src/datasource";
 import { labelDiscoveryKey } from "../src/session";
@@ -1284,10 +1284,11 @@ test("switching from a templated metric initializes Formula and Analysis with th
   const [metric] = definitions;
   if (metric?.kind !== "metric") throw new Error("Expected a metric fixture");
   const stringMetric: BayouDefinitionMetadata = { ...metric, versions: [{ ...metric.versions[1]!, valueType: "string" }] };
-  const stringView = await render({ query: { ...query, version: { mode: "current" }, aggregations: [{ kind: "count" }] },
+  const groupBy = ["region", "$split"];
+  const stringView = await render({ query: { ...query, version: { mode: "current" }, aggregations: [{ kind: "count", groupBy }] },
     resolveTemplate, definitions: [stringMetric] });
   (elements(stringView.tree, "button").find(node => text(node) === "Formula")!.props.onClick as () => void)();
-  expect(stringView.patches.at(-1)?.equation?.inputs[0]).toMatchObject({ definitionId: "$metric", version: 3, aggregation: { kind: "approx_distinct" } });
+  expect(stringView.patches.at(-1)?.equation?.inputs[0]).toMatchObject({ definitionId: "$metric", version: 3, aggregation: { kind: "approx_distinct" }, groupBy });
 });
 
 test("Formula and Analysis preserve input options when only the metric selector spelling changes", async () => {
@@ -1666,6 +1667,7 @@ test("Builder preserves unresolved derived filters, grouping, rollup and offset 
   const filters: BayouQuery["filters"] = [{ label: "$dimension", op: "in", values: ["EU"] }];
   const cases: Array<[Record<string, string | string[]>, string]> = [
     [{ group: "region", bucket: "5m", offset: "1h" }, "Unresolved dashboard variable $dimension"],
+    [{ dimension: "", group: "region", bucket: "5m", offset: "1h" }, "Filter label $dimension must not be empty"],
     [{ dimension: ["region", "platform"], group: "region", bucket: "5m", offset: "1h" }, "Template expands to more than 1 values"],
     [{ dimension: "region", bucket: "5m", offset: "1h" }, "Unresolved dashboard variable $group"],
     [{ dimension: "region", group: "region", offset: "1h" }, "Unresolved dashboard variable $bucket"],
@@ -2401,5 +2403,179 @@ test.each(["namespaces", "definitions"] as const)("opening Code on an empty targ
     click(code, "Apply & Run");
     await Bun.sleep(0);
     expect(editor.runs).toMatchObject([{ namespaceId: namespace.id, definitionId: definitions[0]!.definitionId, aggregations: [{ kind: "avg" }] }]);
+  } finally { editor.close(); }
+});
+
+test.each(["inline_equation", "analysis"] as const)("Builder pins a pending %s input to the current version when its variable resolves", async sourceKind => {
+  const values: Record<string, string> = {};
+  const templates = new BayouTemplating(templateService(values));
+  const input = { slot: 0, aggregation: { kind: "sum" as const }, filters: [], groupBy: [] };
+  const query: BayouQuery = sourceKind === "analysis"
+    ? { ...baseQuery, sourceKind, analysis: { operation: { kind: "trend", output: "slope" }, inputs: [input] } }
+    : { ...baseQuery, sourceKind, equation: { expression: "A", inputs: [input] } };
+  const editor = await targetEditor(query, { resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target) });
+  const selectedInput = () => (editor.props.query.analysis ?? editor.props.query.equation)?.inputs[0];
+  const run = () => control(editor.redraw().equation, sourceKind === "analysis" ? "Run analysis" : "Run equation")!;
+  try {
+    choose(dropdown(editor.redraw().equation, "equation-A-A-metric"), "$metric");
+    expect(selectedInput()).toEqual({ ...input, definitionId: "$metric" });
+    expect(run().props.disabled).toBe(true);
+    expect(editor.runs).toEqual([]);
+    values.metric = definitions[0]!.definitionId;
+    // The first resolved render is still unrunnable; it commits the actual pin.
+    expect(run().props.disabled).toBe(true);
+    expect(selectedInput()).toEqual({ ...input, definitionId: "$metric", version: 3 });
+    expect(run().props.disabled).toBe(false);
+    (run().props.onClick as () => void)();
+    expect(editor.runs).toEqual([editor.props.query]);
+    choose(dropdown(editor.redraw().equation, "equation-A-A-version"), "1");
+    values.metric = definitions[1]!.definitionId;
+    expect(run().props.disabled).toBe(false);
+    expect(selectedInput()).toMatchObject({ definitionId: "$metric", version: 1 });
+  } finally { editor.close(); }
+});
+
+test.each(["Formula", "Analysis"] as const)("Builder waits for discovery before creating the %s draft but opens a retained draft", async mode => {
+  const metadata = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const values = { metric: baseQuery.definitionId! };
+  const templates = new BayouTemplating(templateService(values));
+  const filters = [{ label: "region", op: "in" as const, values: ["EU"] }];
+  const retainedInput = { slot: 0, aggregation: { kind: "avg" as const }, filters: [], groupBy: [] };
+  const query: BayouQuery = { ...baseQuery, definitionId: "$metric", version: { mode: "number", number: 1 }, filters,
+    ...(mode === "Formula" ? { analysis: { operation: { kind: "trend", output: "line" }, inputs: [retainedInput] } } :
+      { equation: { expression: "A * 2", inputs: [retainedInput] } }) };
+  const editor = await targetEditor(query, { getQueryDefinitions: () => metadata.promise,
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target) });
+  const button = (label: string) => elements(editor.redraw().tree, "button").find(node => text(node) === label)!;
+  try {
+    expect(button(mode).props.disabled).toBe(true);
+    (button(mode).props.onClick as () => void)();
+    expect(editor.commits).toEqual([]);
+    const retainedMode = mode === "Formula" ? "Analysis" : "Formula";
+    expect(button(retainedMode).props.disabled).toBe(false);
+    (button(retainedMode).props.onClick as () => void)();
+    expect(editor.props.query).toMatchObject(mode === "Formula" ? { analysis: query.analysis! } : { equation: query.equation! });
+    expect(button(mode).props.disabled).toBe(true);
+    metadata.resolve(definitions);
+    await Bun.sleep(0);
+    expect(button(mode).props.disabled).toBe(false);
+    (button(mode).props.onClick as () => void)();
+    const input = (mode === "Analysis" ? editor.props.query.analysis : editor.props.query.equation)?.inputs[0];
+    expect(input).toMatchObject({ definitionId: "$metric", version: 1, ...(mode === "Formula" ? { filters } : {}) });
+    expect(editor.runs).toEqual([]);
+  } finally { editor.close(); }
+});
+
+test("Builder keeps a reserved top_values group removable and blocks variable expansion to it", async () => {
+  const [metric] = definitions;
+  if (metric?.kind !== "metric") throw new Error("Expected a metric fixture");
+  const stringMetric: BayouDefinitionMetadata = { ...metric, versions: metric.versions.map(version => ({ ...version, valueType: "string",
+    labels: [...labels, { name: TOP_VALUES_CATEGORY_LABEL, path: "context.category" }] })) };
+  const templates = new BayouTemplating(templateService({ split: TOP_VALUES_CATEGORY_LABEL }));
+  const count = { kind: "count" as const, groupBy: [TOP_VALUES_CATEGORY_LABEL] };
+  const query: BayouQuery = { ...baseQuery, aggregations: [{ kind: "top_values", limit: 5 }, count] };
+  const editor = await targetEditor(query, { getQueryDefinitions: async () => [stringMetric],
+    templateOptions: () => [{ value: "$split", label: "$split", group: "Variables" }], resolveTemplate: value => templates.scalar(value),
+    applyTemplateVariables: target => templates.query(target) });
+  const tree = () => editor.redraw().tree;
+  const click = (label: string) => (control(tree(), label)!.props.onClick as () => void)();
+  try {
+    click("Edit count");
+    expect(control(tree(), `Ungroup count by ${TOP_VALUES_CATEGORY_LABEL}`)).toBeDefined();
+    click("Edit top_values");
+    expect(control(tree(), `Group top_values by ${TOP_VALUES_CATEGORY_LABEL}`)).toBeUndefined();
+    choose(dropdown(tree(), "bayou-A-0-top_values-group-variable"), "$split");
+    expect(text(tree())).toContain(`top_values reserves ${TOP_VALUES_CATEGORY_LABEL}`);
+    expect(editor.runs).toEqual([]);
+    click("Remove top_values grouping variable $split");
+    expect(editor.runs).toHaveLength(1);
+    editor.props.query = { ...query, aggregations: [{ kind: "top_values", limit: 5, groupBy: [TOP_VALUES_CATEGORY_LABEL] }, count] };
+    expect(text(tree())).toContain(`top_values reserves ${TOP_VALUES_CATEGORY_LABEL}`);
+    click(`Ungroup top_values by ${TOP_VALUES_CATEGORY_LABEL}`);
+    expect(editor.runs).toHaveLength(2);
+    expect(editor.runs.at(-1)?.aggregations).toEqual([{ kind: "top_values", limit: 5, ranking: undefined }, count]);
+  } finally { editor.close(); }
+});
+
+test.each(["formula aggregate", "formula filter", "analysis filter"] as const)("Builder pauses manual and automatic runs for an incompatible %s", async scenario => {
+  const [metric, other] = definitions;
+  if (metric?.kind !== "metric" || other?.kind !== "metric") throw new Error("Expected metric fixtures");
+  const invalidAggregate = scenario === "formula aggregate";
+  const isAnalysis = scenario === "analysis filter";
+  const replacement: BayouDefinitionMetadata = invalidAggregate
+    ? { ...other, versions: other.versions.map(version => ({ ...version, valueType: "string" })) } : other;
+  const variables = { metric: metric.definitionId, dimension: "region" };
+  const templates = new BayouTemplating(templateService(variables));
+  const input = { slot: 0, definitionId: "$metric", version: 1, aggregation: { kind: "sum" as const }, groupBy: [],
+    filters: invalidAggregate ? [] : [{ label: "$dimension", op: "in" as const, values: ["EU"] }] };
+  const query: BayouQuery = isAnalysis
+    ? { ...baseQuery, sourceKind: "analysis", analysis: { operation: { kind: "trend", output: "slope" }, inputs: [input] } }
+    : { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A", inputs: [input] } };
+  const editor = await targetEditor(query, { getQueryDefinitions: async () => [metric, replacement],
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target) });
+  const run = (tree: unknown) => control(tree, isAnalysis ? "Run analysis" : "Run equation")!;
+  try {
+    expect(run(editor.redraw().equation).props.disabled).toBe(false);
+    variables.metric = replacement.definitionId;
+    const { equation } = editor.redraw();
+    expect(run(equation).props.disabled).toBe(true);
+    expect(text(equation)).toContain(invalidAggregate ? "sum() is incompatible" : "filter label region is not declared");
+    expect(editor.commits).toEqual([]);
+    (run(equation).props.onClick as () => void)();
+    await Bun.sleep(450);
+    expect(editor.runs).toEqual([]);
+    if (invalidAggregate) choose(dropdown(equation, "equation-A-A-function"), "approx_distinct");
+    else (control(equation, "Remove A filter value EU")!.props.onClick as () => void)();
+    expect(run(editor.redraw().equation).props.disabled).toBe(false);
+    // An unfinished row must remain ignored even if its label is not declared.
+    if (!invalidAggregate) expect((editor.props.query.analysis ?? editor.props.query.equation)?.inputs[0]?.filters[0]?.values).toEqual([]);
+    await Bun.sleep(450);
+    expect(editor.runs).toEqual([editor.props.query]);
+  } finally { editor.close(); }
+});
+
+test("Builder sampling edits wait for Formula readiness and debounce", async () => {
+  const query: BayouQuery = { ...baseQuery, sourceKind: "inline_equation", equation: { expression: "A /", inputs: [
+    { slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "sum" }, filters: [], groupBy: [] },
+  ] } };
+  const editor = await targetEditor(query);
+  try {
+    let { equation } = editor.redraw();
+    expect(control(equation, "Run equation")?.props.disabled).toBe(true);
+    choose(dropdown(equation, "bayou-A-sampling"), "off");
+    ({ equation } = editor.redraw());
+    expect(editor.props.query.sampling).toBe("off");
+    expect(editor.runs).toEqual([]);
+    await Bun.sleep(450);
+    expect(editor.runs).toEqual([]);
+    (elements(equation, "textarea")[0]!.props.onChange as (event: unknown) => void)({ target: { value: "A" } });
+    ({ equation } = editor.redraw());
+    expect(control(equation, "Run equation")?.props.disabled).toBe(false);
+    choose(dropdown(equation, "bayou-A-sampling"), "auto");
+    editor.redraw();
+    expect(editor.runs).toEqual([]);
+    await Bun.sleep(450);
+    expect(editor.runs).toEqual([editor.props.query]);
+  } finally { editor.close(); }
+});
+
+test.each(["metric", "derived_metric"] as const)("Builder blocks %s queries above the populated filter limit", async sourceKind => {
+  const query = { ...(sourceKind === "metric" ? baseQuery : derivedQuery),
+    filters: Array.from({ length: MAX_LABEL_FILTERS }, (_, index) => ({ label: "region", op: "in" as const, values: [String(index)] })) };
+  const editor = await targetEditor(query);
+  const tree = () => editor.redraw().tree;
+  try {
+    const add = elements(tree(), "button").find(node => text(node) === "+ filter")!;
+    (add.props.onClick as () => void)();
+    expect(editor.runs.at(-1)?.filters).toHaveLength(MAX_LABEL_FILTERS + 1);
+    expect(text(tree())).toContain("1 filter without a value is ignored");
+    expect(text(tree())).not.toContain(`Use at most ${MAX_LABEL_FILTERS} filters`);
+    choose(dropdown(tree(), `bayou-filter-${MAX_LABEL_FILTERS}-value`), "EU");
+    expect(editor.props.query.filters?.at(-1)?.values).toEqual(["EU"]);
+    expect(editor.runs).toHaveLength(1);
+    expect(text(tree())).toContain(`Use at most ${MAX_LABEL_FILTERS} filters. Remove a populated filter`);
+    (control(tree(), "Remove Add filter value EU")!.props.onClick as () => void)();
+    expect(editor.runs).toHaveLength(2);
+    expect(editor.runs.at(-1)?.filters?.at(-1)?.values).toEqual([]);
   } finally { editor.close(); }
 });
