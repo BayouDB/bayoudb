@@ -405,9 +405,9 @@ export class EditorSession {
   }
 
   /** Only a new, empty target can be seeded by initial discovery. */
-  start(): Promise<void> {
+  start({ seed = true } = {}): Promise<void> {
     const query = this.query();
-    this.catalogSeed = isEmptyCatalogTarget(query)
+    this.catalogSeed = seed && isEmptyCatalogTarget(query)
       ? { key: codeDraftTargetKey(query), scope: query.namespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(query.namespaceId)) }
       : undefined;
     return this.discoverNamespaces();

@@ -719,7 +719,7 @@ test(codeMirrorEditorTest, async () => {
     target: { refId: "A", namespaceId: ns.id, definitionId: metric.definitionId, aggregations: [{ kind: "avg" as const }] },
     catalog: { namespaces: [ns], definitions: [metric] }, datasource,
     variables: [{ value: "$region" }, { value: "$replica" }, { value: "$rack" }], templateContext: "",
-    onOpenCode: () => {}, apply: () => undefined, builder: () => null,
+    onModeChange: () => {}, apply: () => undefined, builder: () => null,
   };
   const element = (range?: { from: Date; to: Date }) => React.createElement(BayouQLEditor, { ...props, range }) as Parameters<typeof render>[0];
   const screen = render(element());

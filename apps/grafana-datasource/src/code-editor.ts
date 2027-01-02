@@ -26,7 +26,7 @@ type Props = {
   variables: readonly { value: string; label?: string }[];
   templateContext: string;
   range?: { from: Date; to: Date };
-  onOpenCode(): void;
+  onModeChange(mode: "builder" | "code"): void;
   apply(next: BayouQuery, catalog: AppliedCodeCatalog, originKey: string): BayouQuery | undefined;
   builder(): unknown;
 };
@@ -66,11 +66,17 @@ export function BayouQLEditor(props: Props) {
   }
   const openCode = () => {
     if (draft) return;
-    props.onOpenCode();
+    props.onModeChange("code");
     setDraft(freshDraft());
     setNotice("");
   };
-  const leave = () => { setDraft(null); setConfirmLeave(false); setNotice(""); };
+  const leave = () => {
+    if (!draft) return;
+    props.onModeChange("builder");
+    setDraft(null);
+    setConfirmLeave(false);
+    setNotice("");
+  };
   const copy = async (mode: "name" | "id") => {
     if (mode === "id" && dynamicSelectors) return;
     const value = formatBayouQL(props.target, { catalog: props.catalog, identity: mode });

@@ -219,7 +219,7 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery; disco
     datasource: { getNamespaces: async () => form.namespaces, getQueryDefinitions: async () => form.definitions,
       getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
     range: { from: new Date(0), to: new Date(1) }, variables: form.templateOptions ?? [], templateContext: "",
-    onOpenCode: () => {}, apply: () => undefined, builder: () => QueryEditorForm(form),
+    onModeChange: () => {}, apply: () => undefined, builder: () => QueryEditorForm(form),
   });
   return { tree, patches, requested, explorer, editing };
 }
@@ -246,7 +246,7 @@ async function codeEditor() {
     datasource: { getNamespaces: async () => [namespace, alternate], getQueryDefinitions: async id => available.filter(item => item.namespaceId === id),
       getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
     range: { from: new Date(0), to: new Date(1) }, variables: [], templateContext: "",
-    onOpenCode: () => {},
+    onModeChange: () => {},
     apply: target => {
       props.target = { ...target, refId: props.target.refId };
       applied.push(props.target);
@@ -2616,4 +2616,105 @@ test.each(["metric", "derived_metric", "inline_equation", "analysis"] as const)(
     }
     expect(editor.runs).toEqual([editor.props.query]);
   } finally { editor.close(); }
+});
+
+test.each([null, baseQuery.namespaceId!] as const)("Code keeps ownership of an empty target across a datasource replacement (namespace %s)", async namespaceId => {
+  const namespace = { id: baseQuery.namespaceId!, name: "Production", isDefault: true };
+  const original = Promise.withResolvers<typeof namespace[]>();
+  const replacement = Promise.withResolvers<typeof namespace[]>();
+  const editor = await targetEditor({ refId: "A", namespaceId: namespaceId ?? undefined }, { getNamespaces: () => original.promise });
+  const click = (tree: unknown, label: string) => (elements(tree, "button").find(node => text(node) === label)!.props.onClick as () => void)();
+  try {
+    click(editor.redraw().tree, "Code");
+    editor.redraw();
+    editor.props.datasource = { ...editor.props.datasource, getNamespaces: () => replacement.promise };
+    editor.redraw();
+    const input = (editor.redraw().code as ElementNode).children.find(item => typeof (item as ElementNode | undefined)?.type === "function") as ElementNode;
+    (input.props.onEdit as (source: string) => void)(`namespace Production metric "${definitions[0]!.name}" select avg()`);
+    replacement.resolve([namespace]);
+    original.resolve([namespace]);
+    await Bun.sleep(0);
+    const { tree, code } = editor.redraw();
+    expect(text(tree)).not.toContain("Grafana changed this target or datasource");
+    expect(editor.commits).toEqual([]);
+    expect(editor.runs).toEqual([]);
+    click(code, "Apply & Run");
+    await Bun.sleep(0);
+    expect(editor.runs).toMatchObject([{ namespaceId: namespace.id, definitionId: definitions[0]!.definitionId, aggregations: [{ kind: "avg" }] }]);
+  } finally { editor.close(); }
+});
+
+test("Code cancels a pending Builder historical version selection", async () => {
+  const pending = Promise.withResolvers<BayouDerivedVersionMetadata[]>();
+  const editor = await targetEditor(derivedQuery, { getDerivedVersions: () => pending.promise });
+  const click = (tree: unknown, label: string) => (elements(tree, "button").find(node => text(node) === label)!.props.onClick as () => void)();
+  try {
+    choose(dropdown(editor.redraw().tree, "bayou-version"), "v:1");
+    const loading = editor.redraw().tree;
+    expect(text(loading)).toContain("Loading selected saved equation version…");
+    click(loading, "Code");
+    const input = (editor.redraw().code as ElementNode).children.find(item => typeof (item as ElementNode | undefined)?.type === "function") as ElementNode;
+    (input.props.onEdit as (source: string) => void)(`${input.props.source} `);
+    pending.resolve([{ ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId }]);
+    await Bun.sleep(0);
+    const { tree, code } = editor.redraw();
+    expect(text(tree)).not.toContain("Grafana changed this target or datasource");
+    expect(code).toBeDefined();
+    expect(editor.commits).toEqual([]);
+    expect(editor.runs).toEqual([]);
+    click(tree, "Builder");
+    click(editor.redraw().tree, "Discard & Return to Builder");
+    const builder = editor.redraw().tree;
+    expect(text(builder)).not.toContain("Loading selected saved equation version…");
+    expect(dropdown(builder, "bayou-version").props.value).toBe("current");
+  } finally { editor.close(); }
+});
+
+test.each(["inline_equation", "analysis"] as const)("Builder reconciles an explicit unresolved %s input but preserves an equivalent pin", async sourceKind => {
+  const values: Record<string, string> = {};
+  const templates = new BayouTemplating(templateService(values));
+  const input = { slot: 0, definitionId: definitions[1]!.definitionId, version: 1, aggregation: { kind: "avg" as const }, groupBy: [],
+    filters: [{ label: "region", op: "in" as const, values: ["EU"] }] };
+  const previous = definitions[1]!;
+  if (previous.kind !== "metric") throw new Error("expected metric fixture");
+  const firstVersion = { ...previous.versions[0]!, labels };
+  const editor = await targetEditor(sourceKind === "analysis"
+    ? { ...baseQuery, sourceKind, analysis: { operation: { kind: "trend", output: "slope" }, inputs: [input] } }
+    : { ...baseQuery, sourceKind, equation: { expression: "A", inputs: [input] } }, {
+    getQueryDefinitions: async () => [definitions[0]!, { ...previous, currentVersion: 2, versions: [firstVersion, { ...firstVersion, version: 2 }] }],
+    resolveTemplate: value => templates.scalar(value), applyTemplateVariables: target => templates.query(target),
+  });
+  const select = (selector: string) => choose(dropdown(editor.redraw().equation, "equation-A-A-metric"), selector);
+  const selected = () => (editor.props.query.analysis ?? editor.props.query.equation)?.inputs[0];
+  const run = () => control(editor.redraw().equation, sourceKind === "analysis" ? "Run analysis" : "Run equation")!;
+  try {
+    select("$equivalent");
+    expect(run().props.disabled).toBe(true);
+    values.equivalent = previous.definitionId;
+    expect(run().props.disabled).toBe(true);
+    expect(selected()).toEqual({ ...input, definitionId: "$equivalent" });
+    expect(run().props.disabled).toBe(false);
+    select("$replacement");
+    expect(run().props.disabled).toBe(true);
+    values.replacement = definitions[0]!.definitionId;
+    expect(run().props.disabled).toBe(true);
+    expect(selected()).toEqual({ ...input, definitionId: "$replacement", version: 3, aggregation: { kind: "sum" }, filters: [] });
+    expect(run().props.disabled).toBe(false);
+    (run().props.onClick as () => void)();
+    expect(editor.runs).toEqual([editor.props.query]);
+  } finally { editor.close(); }
+});
+
+test("Builder exposes existing ungrouped derived and Formula rankings so they can be removed", async () => {
+  const input = { slot: 0, definitionId: definitions[1]!.definitionId, version: 1, aggregation: { kind: "sum" as const }, filters: [], groupBy: [] };
+  const ranking = { direction: "top", limit: 5, by: "range" } as const;
+  for (const query of [{ ...derivedQuery, ranking }, { ...baseQuery, sourceKind: "inline_equation" as const, equation: { expression: "A", inputs: [input] }, ranking }]) {
+    const catalog = [...definitions, { ...derivedDefinition, dimensions: [] }];
+    const ranked = await render({ query, definitions: catalog });
+    expect(dropdown(ranked.tree, "ranking-A-show").props.value).toBe("top");
+    choose(dropdown(ranked.tree, "ranking-A-show"), "all");
+    expect(ranked.patches).toEqual([{ ranking: undefined }]);
+    const unranked = await render({ query: { ...query, ranking: undefined }, definitions: catalog });
+    expect(elements(unranked.tree, "combobox").some(node => node.props.id === "ranking-A-show")).toBe(false);
+  }
 });

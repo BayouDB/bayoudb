@@ -403,7 +403,7 @@ function SmartFunction({ id, charted, labels, timeMode, ranksVersions, templateO
       charted.kind === "top_values" ? h(Dropdown, { id: `top-values-${id}`, label: "Values", stacked: true,
         value: String(charted.limit), options: selectedFirst(Array.from({ length: 20 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })), String(charted.limit)),
         onChange: option => onChange({ ...charted, limit: Number(option.value) }) }) : h(RankingEditor, { id: `ranking-${id}-${charted.kind}`, ranking: charted.ranking, timeMode,
-        grouped: keys.length > 0 || ranksVersions || charted.ranking !== undefined, percentiles: values,
+        grouped: keys.length > 0 || ranksVersions, percentiles: values,
         onChange: (ranking) => onChange({ ...charted, ranking }) }),
     ) : null,
   );
@@ -1193,7 +1193,7 @@ function RankingEditor({ id, ranking, grouped, timeMode, percentiles = [], disab
   const [error, setError] = React.useState<string | undefined>(undefined);
   const [count, setCount] = React.useState(String(ranking?.limit ?? 10));
   React.useEffect(() => { setCount(String(ranking?.limit ?? 10)); setError(undefined); }, [ranking?.limit]);
-  if (!grouped) return null;
+  if (!grouped && !ranking) return null;
   const maximum = rankingLimit(percentiles);
   const commitCount = (text: string) => {
     const value = Number(text);
@@ -1313,6 +1313,12 @@ function pinInput(version: BayouMetricVersionMetadata, operation?: AnalysisOpera
   return { version: version.version, aggregation: { kind: operation === "slo" ? "count" : version.valueType === "string" ? "approx_distinct" : "sum" } };
 }
 
+function selectInputMetric(definition: BayouMetricDefinitionMetadata, previous: Pick<BayouEquationInput, "definitionId" | "version">, operation?: AnalysisOperation["kind"]): Partial<BayouEquationInput> | undefined {
+  if (definition.definitionId === previous.definitionId && previous.version !== undefined) return { version: previous.version };
+  const current = definition.versions.find(version => version.version === definition.currentVersion);
+  return current && { ...pinInput(current, operation), filters: [] };
+}
+
 function chartProblem(query: BayouQuery, versions: (BayouMetricVersionMetadata | undefined)[]) {
   try { validateChartTarget(query, versions); }
   catch (error) {
@@ -1360,6 +1366,15 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   const minimum = chartGranularity(versions);
   const operation = analysis?.operation.kind;
   const problem = chartProblem(resolvedQuery, versions);
+  const inputScope = JSON.stringify([query.refId, query.namespaceId, query.sourceKind]);
+  // An unresolved edit stores no runnable pin. Remember the preceding pin only
+  // so resolving to the same metric can keep it and the input's filters.
+  const pendingPins = React.useRef(new Map<number, { scope: string; selector: string; previous: Pick<BayouEquationInput, "definitionId" | "version"> }>());
+  const previousInputMetric = (input: BayouEquationInput) => {
+    const pending = pendingPins.current.get(input.slot);
+    return input.version === undefined && pending?.scope === inputScope && pending.selector === input.definitionId
+      ? pending.previous : { definitionId: resolveTemplate(input.definitionId ?? ""), version: input.version };
+  };
   const pending = equation.inputs.find(input => input.version === undefined && input.definitionId && hasTemplate(input.definitionId));
   const problemMessage = pending ? `${inputLetter(pending.slot)}: waiting for the selected metric's current version.` : problem?.message;
   const baseInput = equation.inputs[0];
@@ -1375,10 +1390,11 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
       const selector = input.definitionId;
       if (input.version !== undefined || !selector || !hasTemplate(selector)) return input;
       const definition = catalog.find(item => item.definitionId === resolveTemplate(selector));
-      const current = definition?.versions.find(version => version.version === definition.currentVersion);
-      if (!current) return input;
+      const selection = definition && selectInputMetric(definition, previousInputMetric(input), operation);
+      if (!selection) return input;
+      pendingPins.current.delete(input.slot);
       changed = true;
-      return { ...input, ...pinInput(current, operation) };
+      return { ...input, ...selection };
     });
     if (changed) patchEquation({ inputs });
   }, [pending, disabled, loading, refreshKey, definitions]);
@@ -1411,18 +1427,17 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
                 ...input.definitionId && !definition && !hasTemplate(input.definitionId) ? [{ value: input.definitionId, label: "Selected metric unavailable" }] : []],
               value: input.definitionId ?? null, createCustomValue: true, placeholder: loading ? "Loading metrics…" : "Choose a metric", loading, disabled, width: 30,
               onChange: (option) => {
+                if (option.value === input.definitionId) return;
                 const next = catalog.find((item) => item.definitionId === resolveTemplate(option.value));
-                if (!next) {
-                  if (hasTemplate(option.value) && option.value !== input.definitionId) patchInput(input.slot, { definitionId: option.value });
-                  return;
+                const previous = previousInputMetric(input);
+                const selection = next && selectInputMetric(next, previous, operation);
+                if (selection) {
+                  pendingPins.current.delete(input.slot);
+                  patchInput(input.slot, { definitionId: option.value, ...selection });
+                } else if (hasTemplate(option.value)) {
+                  pendingPins.current.set(input.slot, { scope: inputScope, selector: option.value, previous });
+                  patchInput(input.slot, { definitionId: option.value, version: undefined });
                 }
-                if (next === definition) {
-                  if (option.value !== input.definitionId) patchInput(input.slot, { definitionId: option.value });
-                  return;
-                }
-                const version = next.versions.find((item) => item.version === next.currentVersion);
-                if (!version) return;
-                patchInput(input.slot, { definitionId: option.value, ...pinInput(version, operation), filters: [] });
               } }),
             h(Dropdown, { id: `equation-${query.refId}-${letter}-function`, label: `${letter} aggregate`, options: functions,
               value: selected, disabled: disabled || !metadata, width: 20,
@@ -1435,7 +1450,10 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
               "aria-label": `Add time offset to ${letter}`, title: `Compare input ${letter} with earlier data`, disabled,
               onClick: () => patchInput(input.slot, { offsetSeconds: "" }) }, "+ Time offset") : null,
             analysis ? null : h("button", { type: "button", style: { ...STYLES.textAction, width: 22, textAlign: "center", opacity: equation.inputs.length === 1 ? 0.3 : 0.65 }, "aria-label": `Remove input ${letter}`, title: `Remove input ${letter}`, disabled: equation.inputs.length === 1,
-              onClick: () => patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) }) }, "×"),
+              onClick: () => {
+                pendingPins.current.delete(input.slot);
+                patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) });
+              } }, "×"),
           ),
           h("div", { style: { ...STYLES.row, marginLeft: 32, gap: 6 }, role: "group", "aria-label": `${letter} split by` },
             h("span", { style: STYLES.equationHint }, "Split by"),
@@ -1537,6 +1555,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
             value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 18, title: "Pinned version — later metric changes do not update this input",
             onChange: (option) => {
               const version = definition!.versions.find((item) => item.version === Number(option.value))!;
+              pendingPins.current.delete(input.slot);
               patchInput(input.slot, { ...pinInput(version, operation), filters: [] });
             } });
         })))),
@@ -1586,7 +1605,8 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   try { resolvedQuery = datasource.applyTemplateVariables(target); }
   catch (cause) { templateError = cause instanceof Error ? cause.message : "Variable interpolation failed"; }
   const scopeContext = resolveTemplate(target.namespaceId ?? "");
-  React.useEffect(() => { void session.start(); }, [datasource, session]);
+  const codeActive = React.useRef(false);
+  React.useEffect(() => { void session.start({ seed: !codeActive.current }); }, [datasource, session]);
   React.useEffect(() => { session.refreshScope(); }, [target, scopeContext, session]);
 
   const resolveDefinition = (query: BayouQuery, definitions = session.snapshot().definitions) => {
@@ -1727,7 +1747,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
   async function selectDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion) {
     const origin = session.query();
-    const matchesSelection = () => live.current.datasource === datasource && codeDraftTargetKey(session.query()) === targetKey
+    const matchesSelection = () => !codeActive.current && live.current.datasource === datasource && codeDraftTargetKey(session.query()) === targetKey
       && resolveTemplate(origin.namespaceId ?? "") === scopeContext && resolveTemplate(origin.definitionId ?? "") === definition.definitionId;
     if (!matchesSelection()) return;
     const request = ++versionRequest.current;
@@ -1769,7 +1789,14 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     target, datasource, variables: templateOptions, templateContext: JSON.stringify([codeDraftTargetKey(resolvedQuery), templateError]),
     catalog: { namespaces: state.namespaces, definitions: state.definitions },
     range: range && { from: range.from.toDate(), to: range.to.toDate() },
-    onOpenCode: () => session.revokeCatalogSeed(),
+    onModeChange: mode => {
+      codeActive.current = mode === "code";
+      if (codeActive.current) {
+        session.revokeCatalogSeed();
+        ++versionRequest.current;
+        setVersionSelection(null);
+      }
+    },
     apply: (next, catalog, originKey) => {
       const applied = session.applyCodeTarget(next, catalog, originKey, datasource);
       if (applied) {
