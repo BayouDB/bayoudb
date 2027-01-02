@@ -48,6 +48,10 @@ type QueryEditorProps = {
   onChange(query: BayouQuery): void;
   onRunQuery(): void;
 };
+type PendingCatalogSelection = { previous?: Pick<BayouDefinitionMetadata, "namespaceId" | "definitionId" | "kind"> };
+type InputPin = Pick<BayouEquationInput, "definitionId" | "version">;
+type PendingInputSelection = { selector: string; previous: InputPin };
+type BuilderPatchOptions = { pendingDefinition?: PendingCatalogSelection; pendingInput?: PendingInputSelection & { slot: number } };
 type QueryEditorFormProps = {
   templateError?: string;
   catalogError?: string;
@@ -70,7 +74,8 @@ type QueryEditorFormProps = {
   labelErrors: ReadonlyMap<string, string>;
   explorer: ExplorerState;
   editingFunctionIndex: number | null;
-  onPatch(changes: Partial<BayouQuery>, run?: boolean, options?: { pendingDefinition?: true }): void;
+  onPatch(changes: Partial<BayouQuery>, run?: boolean, options?: BuilderPatchOptions): void;
+  pendingInputs?: ReadonlyMap<number, PendingInputSelection>;
   onDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion): void;
   autoRun: FormulaAutoRun;
   isAutoRunCurrent(key: string): boolean;
@@ -681,6 +686,7 @@ export function QueryEditorForm({
   explorer,
   editingFunctionIndex,
   onPatch,
+  pendingInputs,
   onDerivedVersion,
   autoRun,
   isAutoRunCurrent,
@@ -818,7 +824,7 @@ export function QueryEditorForm({
     definitionsError ? h("p", { role: "alert", style: STYLES.warning }, definitionsError,
       h("button", { type: "button", onClick: onRetryDefinitions }, "Retry metrics")) : null,
     namespaceUnavailable ? h("p", { role: "alert", style: STYLES.warning }, "Saved namespace is unavailable. Choose a readable namespace.") : null,
-    h(ChartEquationEditor, { query, resolvedQuery, templateError, templateOptions, resolveTemplate, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, autoRun, isAutoRunCurrent, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
+    h(ChartEquationEditor, { query, resolvedQuery, templateError, templateOptions, resolveTemplate, definitions: catalog, loading, disabled: !scoped || loading || !!definitionsError, onPatch, pendingInputs, autoRun, isAutoRunCurrent, labelValues, loadingLabels, labelErrors, onLoadLabelValues }),
   );
   const definitionValue = definition || (query.definitionId && !loading && scoped) ? query.definitionId : null;
   const versionOptions: Option[] = derived
@@ -856,7 +862,7 @@ export function QueryEditorForm({
     const sourceKind = query.sourceKind ?? "metric";
     if (!nextDefinition) {
       if (definitionId !== query.definitionId && hasTemplate(definitionId)) {
-        onPatch({ definitionId, sourceKind }, false, { pendingDefinition: true });
+        onPatch({ definitionId, sourceKind }, false, { pendingDefinition: { previous: catalogKindMatches ? definition : undefined } });
       }
       return;
     }
@@ -1313,7 +1319,7 @@ function pinInput(version: BayouMetricVersionMetadata, operation?: AnalysisOpera
   return { version: version.version, aggregation: { kind: operation === "slo" ? "count" : version.valueType === "string" ? "approx_distinct" : "sum" } };
 }
 
-function selectInputMetric(definition: BayouMetricDefinitionMetadata, previous: Pick<BayouEquationInput, "definitionId" | "version">, operation?: AnalysisOperation["kind"]): Partial<BayouEquationInput> | undefined {
+function selectInputMetric(definition: BayouMetricDefinitionMetadata, previous: InputPin, operation?: AnalysisOperation["kind"]): Partial<BayouEquationInput> | undefined {
   if (definition.definitionId === previous.definitionId && previous.version !== undefined) return { version: previous.version };
   const current = definition.versions.find(version => version.version === definition.currentVersion);
   return current && { ...pinInput(current, operation), filters: [] };
@@ -1343,12 +1349,13 @@ function chartProblem(query: BayouQuery, versions: (BayouMetricVersionMetadata |
 }
 
 /** A deliberately small, panel-local authoring surface. No alignment wizard. */
-export function ChartEquationEditor({ query, resolvedQuery = query, templateError, templateOptions = [], resolveTemplate = (value) => value, definitions, loading, disabled, onPatch, autoRun, isAutoRunCurrent, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
+export function ChartEquationEditor({ query, resolvedQuery = query, templateError, templateOptions = [], resolveTemplate = (value) => value, definitions, loading, disabled, onPatch, pendingInputs, autoRun, isAutoRunCurrent, labelValues, loadingLabels, labelErrors, onLoadLabelValues }: {
   templateError?: string;
   query: BayouQuery; resolvedQuery?: BayouQuery; templateOptions?: Option[]; resolveTemplate?: (value: string) => string; definitions: BayouDefinitionMetadata[]; loading: boolean; disabled: boolean;
   labelValues: ReadonlyMap<string, string[]>; loadingLabels: ReadonlySet<string>; labelErrors: ReadonlyMap<string, string>;
   onLoadLabelValues(label: string, slot?: number): void;
-  onPatch(changes: Partial<BayouQuery>, run?: boolean): void;
+  onPatch(changes: Partial<BayouQuery>, run?: boolean, options?: BuilderPatchOptions): void;
+  pendingInputs?: ReadonlyMap<number, PendingInputSelection>;
   autoRun: FormulaAutoRun;
   isAutoRunCurrent(key: string): boolean;
 }) {
@@ -1356,48 +1363,23 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
   const resolvedAnalysis = resolvedQuery.sourceKind === "analysis" ? resolvedQuery.analysis : undefined;
   const equation = analysis ? { ...analysis, expression: "A" } : query.equation ?? { expression: "", inputs: [] };
   const resolvedEquation = resolvedAnalysis ? { ...resolvedAnalysis, expression: "A" } : resolvedQuery.equation ?? equation;
-  const commit = (changes: Partial<BayouQuery>, run = false) => {
-    if (!analysis) { onPatch(changes, run); return; }
+  const commit = (changes: Partial<BayouQuery>, run = false, options?: BuilderPatchOptions) => {
+    if (!analysis) { onPatch(changes, run, options); return; }
     const { equation: next, ...rest } = changes;
-    onPatch({ ...rest, ...(next ? { analysis: { ...analysis, inputs: next.inputs, name: next.name, bucketSeconds: next.bucketSeconds } } : {}) }, run);
+    onPatch({ ...rest, ...(next ? { analysis: { ...analysis, inputs: next.inputs, name: next.name, bucketSeconds: next.bucketSeconds } } : {}) }, run, options);
   };
   const catalog = definitions.filter((item): item is BayouMetricDefinitionMetadata => item.kind === "metric");
   const versions = resolvedEquation.inputs.map(input => equationInputMetadata(input, catalog));
   const minimum = chartGranularity(versions);
   const operation = analysis?.operation.kind;
   const problem = chartProblem(resolvedQuery, versions);
-  const inputScope = JSON.stringify([query.refId, query.namespaceId, query.sourceKind]);
-  // An unresolved edit stores no runnable pin. Remember the preceding pin only
-  // so resolving to the same metric can keep it and the input's filters.
-  const pendingPins = React.useRef(new Map<number, { scope: string; selector: string; previous: Pick<BayouEquationInput, "definitionId" | "version"> }>());
-  const previousInputMetric = (input: BayouEquationInput) => {
-    const pending = pendingPins.current.get(input.slot);
-    return input.version === undefined && pending?.scope === inputScope && pending.selector === input.definitionId
-      ? pending.previous : { definitionId: resolveTemplate(input.definitionId ?? ""), version: input.version };
-  };
-  const pending = equation.inputs.find(input => input.version === undefined && input.definitionId && hasTemplate(input.definitionId));
-  const problemMessage = pending ? `${inputLetter(pending.slot)}: waiting for the selected metric's current version.` : problem?.message;
+  const pending = equation.inputs.find(input => pendingInputs?.has(input.slot));
+  const problemMessage = pending ? `${inputLetter(pending.slot)}: waiting for the selected metric's version.` : problem?.message;
   const baseInput = equation.inputs[0];
-  const patchEquation = (changes: Partial<BayouChartEquation>) => commit({ equation: { ...equation, ...changes } }, false);
-  const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : analysis && changes.groupBy ? { ...input, groupBy: changes.groupBy } : input) });
+  const patchEquation = (changes: Partial<BayouChartEquation>, options?: BuilderPatchOptions) => commit({ equation: { ...equation, ...changes } }, false, options);
+  const patchInput = (slot: number, changes: Partial<BayouEquationInput>, options?: BuilderPatchOptions) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : analysis && changes.groupBy ? { ...input, groupBy: changes.groupBy } : input) }, options);
   const ready = !problemMessage && !disabled && !loading && !templateError;
   const refreshKey = formulaRunKey(query, resolvedQuery);
-  React.useEffect(() => {
-    if (!pending || disabled || loading || !isAutoRunCurrent(refreshKey)) return;
-    // An unset pin denotes a pending variable selection, not version 1 or a moving current pin.
-    let changed = false;
-    const inputs = equation.inputs.map(input => {
-      const selector = input.definitionId;
-      if (input.version !== undefined || !selector || !hasTemplate(selector)) return input;
-      const definition = catalog.find(item => item.definitionId === resolveTemplate(selector));
-      const selection = definition && selectInputMetric(definition, previousInputMetric(input), operation);
-      if (!selection) return input;
-      pendingPins.current.delete(input.slot);
-      changed = true;
-      return { ...input, ...selection };
-    });
-    if (changed) patchEquation({ inputs });
-  }, [pending, disabled, loading, refreshKey, definitions]);
   React.useEffect(() => {
     autoRun.update(refreshKey, ready, () => onPatch({}, true), () => isAutoRunCurrent(refreshKey));
   }, [autoRun, refreshKey, ready]);
@@ -1429,14 +1411,14 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
               onChange: (option) => {
                 if (option.value === input.definitionId) return;
                 const next = catalog.find((item) => item.definitionId === resolveTemplate(option.value));
-                const previous = previousInputMetric(input);
+                const previous = pendingInputs?.get(input.slot)?.previous
+                  ?? { definitionId: resolveTemplate(input.definitionId ?? ""), version: input.version };
                 const selection = next && selectInputMetric(next, previous, operation);
                 if (selection) {
-                  pendingPins.current.delete(input.slot);
                   patchInput(input.slot, { definitionId: option.value, ...selection });
                 } else if (hasTemplate(option.value)) {
-                  pendingPins.current.set(input.slot, { scope: inputScope, selector: option.value, previous });
-                  patchInput(input.slot, { definitionId: option.value, version: undefined });
+                  patchInput(input.slot, { definitionId: option.value, version: undefined },
+                    { pendingInput: { slot: input.slot, selector: option.value, previous } });
                 }
               } }),
             h(Dropdown, { id: `equation-${query.refId}-${letter}-function`, label: `${letter} aggregate`, options: functions,
@@ -1450,10 +1432,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
               "aria-label": `Add time offset to ${letter}`, title: `Compare input ${letter} with earlier data`, disabled,
               onClick: () => patchInput(input.slot, { offsetSeconds: "" }) }, "+ Time offset") : null,
             analysis ? null : h("button", { type: "button", style: { ...STYLES.textAction, width: 22, textAlign: "center", opacity: equation.inputs.length === 1 ? 0.3 : 0.65 }, "aria-label": `Remove input ${letter}`, title: `Remove input ${letter}`, disabled: equation.inputs.length === 1,
-              onClick: () => {
-                pendingPins.current.delete(input.slot);
-                patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) });
-              } }, "×"),
+              onClick: () => patchEquation({ inputs: equation.inputs.filter((item) => item.slot !== input.slot) }) }, "×"),
           ),
           h("div", { style: { ...STYLES.row, marginLeft: 32, gap: 6 }, role: "group", "aria-label": `${letter} split by` },
             h("span", { style: STYLES.equationHint }, "Split by"),
@@ -1555,7 +1534,6 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
             value: input.version ? String(input.version) : null, placeholder: "Version", disabled: disabled || !definition, width: 18, title: "Pinned version — later metric changes do not update this input",
             onChange: (option) => {
               const version = definition!.versions.find((item) => item.version === Number(option.value))!;
-              pendingPins.current.delete(input.slot);
               patchInput(input.slot, { ...pinInput(version, operation), filters: [] });
             } });
         })))),
@@ -1606,6 +1584,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   catch (cause) { templateError = cause instanceof Error ? cause.message : "Variable interpolation failed"; }
   const scopeContext = resolveTemplate(target.namespaceId ?? "");
   const codeActive = React.useRef(false);
+  const [authoringMode, setAuthoringMode] = React.useState<"builder" | "code">("builder");
   React.useEffect(() => { void session.start({ seed: !codeActive.current }); }, [datasource, session]);
   React.useEffect(() => { session.refreshScope(); }, [target, scopeContext, session]);
 
@@ -1663,21 +1642,59 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     session.refreshLabelValues(derivedLabelDiscovery);
   }, [discoveryContext, range?.from.toDate().getTime(), range?.to.toDate().getTime(), state.definitions]);
 
-  // Only a selector explicitly picked in Builder owns a deferred source edit.
-  // Dashboard variable changes on an already saved target are discovery only.
-  const pendingDefinition = React.useRef<{ datasource: QueryEditorProps["datasource"]; key: string } | undefined>(undefined);
+  // Only explicit Builder selections can reconcile. Keep them across Builder
+  // unmounts, but not across an authored target or datasource replacement.
+  const pendingSelections = React.useRef<{ datasource: QueryEditorProps["datasource"]; key: string;
+    definition?: PendingCatalogSelection; inputs: ReadonlyMap<number, PendingInputSelection> } | undefined>(undefined);
+  function ownedSelections(query: BayouQuery) {
+    const pending = pendingSelections.current;
+    return pending?.datasource === datasource && pending.key === codeDraftTargetKey(query) ? pending : undefined;
+  }
+  React.useLayoutEffect(() => {
+    if (!ownedSelections(session.query())) pendingSelections.current = undefined;
+  }, [datasource, session, targetKey]);
+  const pendingInputs = ownedSelections(target)?.inputs;
+  const inputSelectorContext = JSON.stringify(Array.from(pendingInputs?.values() ?? [], ({ selector }) => resolveTemplate(selector)));
   React.useEffect(() => {
-    const pending = pendingDefinition.current;
+    if (codeActive.current || live.current.datasource !== datasource || session.query() !== target) return;
+    const pending = ownedSelections(target);
     if (!pending) return;
-    if (pending.datasource !== datasource || pending.key !== codeDraftTargetKey(session.query())) {
-      pendingDefinition.current = undefined;
+    if (pending.definition && target.definitionId) {
+      if (!definition || resolveDefinition(target) !== definition) return;
+      pendingSelections.current = undefined;
+      const previous = pending.definition.previous;
+      if (previous?.definitionId === definition.definitionId && previous.namespaceId === definition.namespaceId && previous.kind === definition.kind) return;
+      const changes = reconcileDefinition(target, target.definitionId, definition);
+      if (changes && codeDraftTargetKey({ ...target, ...changes }) !== pending.key) patch(changes, false);
       return;
     }
-    if (session.query() !== target || !target.definitionId || !definition || resolveDefinition(target) !== definition) return;
-    pendingDefinition.current = undefined;
+    const analysis = target.sourceKind === "analysis" ? target.analysis : undefined;
+    const equation = target.sourceKind === "inline_equation" ? target.equation : undefined;
+    const chart = analysis ?? equation;
+    if (!chart || !pending.inputs.size) return;
+    const { namespaces, definitions, definitionsLoading, definitionsError } = session.snapshot();
+    if (definitionsLoading || definitionsError || !namespaces.some(item => item.id === scopeContext)
+      || resolveTemplate(target.namespaceId ?? "") !== scopeContext) return;
+    let changed = false;
+    const inputs = chart.inputs.map(input => {
+      const selection = pending.inputs.get(input.slot);
+      if (!selection) return input;
+      const definitionId = resolveTemplate(selection.selector);
+      const metric = definitions.find((item): item is BayouMetricDefinitionMetadata =>
+        item.kind === "metric" && item.namespaceId === scopeContext && item.definitionId === definitionId);
+      const pin = metric && selectInputMetric(metric, selection.previous, analysis?.operation.kind);
+      if (!pin) return input;
+      changed = true;
+      return { ...input, ...pin };
+    });
+    if (changed) patch(analysis ? { analysis: { ...analysis, inputs } } : { equation: { ...equation!, inputs } }, false);
+  }, [authoringMode, target, definition, datasource, session, scopeContext, state.namespaces, state.definitions, state.definitionsLoading, state.definitionsError, inputSelectorContext]);
+
+  function reconcileDefinition(target: BayouQuery, selector: string, definition: BayouDefinitionMetadata): Partial<BayouQuery> | undefined {
     const resolve = (value: string) => datasource.resolveTemplate(value);
     const interpolate = (target: BayouQuery) => datasource.applyTemplateVariables(target);
-    let changes: Partial<BayouQuery> | undefined;
+    // A deferred edit to a base metric keeps compatible functions the author
+    // may have edited while waiting, rather than seeding the default function.
     if (definition.kind === "metric" && target.sourceKind !== "derived_metric") {
       const current = { mode: "current" } as const;
       let version = target.version ?? current;
@@ -1689,19 +1706,19 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       if (!versions.length) return;
       const widths = versions.map(item => item.granularitySeconds);
       const bucket = target.bucketSeconds;
-      changes = { sourceKind: "metric", version, ...reconcileMetricVersion(target, versions, resolve),
+      return { sourceKind: "metric", version, ...reconcileMetricVersion(target, versions, resolve),
         bucketSeconds: bucket !== undefined && durationFits(bucket, bucketSeconds, widths, resolve) ? bucket
           : new Set(widths).size > 1 ? compatibleGranularity(versions) : undefined };
-    } else {
-      changes = changeCatalogSource(target, target.definitionId, definition, resolve, interpolate);
     }
-    if (changes && codeDraftTargetKey({ ...target, ...changes }) !== pending.key) patch(changes, false);
-  }, [target, definition, datasource, session]);
+    return changeCatalogSource(target, selector, definition, resolve, interpolate);
+  }
 
-  function patch(changes: Partial<BayouQuery>, run = true, options?: { pendingDefinition?: true; shape?: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata }) {
+  function patch(changes: Partial<BayouQuery>, run = true, options?: BuilderPatchOptions & { shape?: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata }) {
+    // A validated Formula debounce may still request a run while Code is open.
+    if (live.current.datasource !== datasource || (codeActive.current && Object.keys(changes).length > 0)) return;
     const current = session.query();
     const next = { ...current, ...changes };
-    const pending = pendingDefinition.current;
+    const pending = ownedSelections(current);
     const catalog = next.sourceKind !== "inline_equation" && next.sourceKind !== "analysis";
     if ("definitionId" in changes || "version" in changes) {
       // Label discovery invalidates on effective keys, not authored selector changes.
@@ -1709,20 +1726,25 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       setVersionSelection(null);
       ++versionRequest.current;
     }
-    if (options?.pendingDefinition) {
-      pendingDefinition.current = { datasource, key: codeDraftTargetKey(next) };
-    } else if (catalog && pending?.datasource === datasource && pending.key === codeDraftTargetKey(current)
-      && !("definitionId" in changes) && !("version" in changes) && !("sourceKind" in changes)) {
-      pendingDefinition.current = { datasource, key: codeDraftTargetKey(next) };
-    } else {
-      pendingDefinition.current = undefined;
+    const sameScope = current.namespaceId === next.namespaceId && current.sourceKind === next.sourceKind;
+    const pendingDefinition = options?.pendingDefinition
+      ? { previous: pending?.definition ? pending.definition.previous : options.pendingDefinition.previous }
+      : catalog && sameScope && !("definitionId" in changes) && !("version" in changes) ? pending?.definition : undefined;
+    const inputs = new Map<number, PendingInputSelection>();
+    if (!catalog && sameScope) {
+      const chart = next.sourceKind === "analysis" ? next.analysis : next.equation;
+      for (const input of chart?.inputs ?? []) {
+        const selection = options?.pendingInput?.slot === input.slot ? options.pendingInput : pending?.inputs.get(input.slot);
+        if (selection && input.version === undefined && input.definitionId === selection.selector) inputs.set(input.slot, selection);
+      }
     }
+    pendingSelections.current = pendingDefinition || inputs.size ? { datasource, key: codeDraftTargetKey(next), definition: pendingDefinition, inputs } : undefined;
     if (run) {
       try {
         const resolved = datasource.applyTemplateVariables(next);
         const { definitions, definitionsLoading, definitionsError, namespaces } = session.snapshot();
         const scoped = definitions.filter(item => item.namespaceId === resolved.namespaceId);
-        run = !pendingDefinition.current && !definitionsLoading && !definitionsError && namespaces.some(item => item.id === resolved.namespaceId);
+        run = !pendingDefinition && !definitionsLoading && !definitionsError && namespaces.some(item => item.id === resolved.namespaceId);
         if (run && catalog) {
           const source = scoped.find(item => item.definitionId === resolved.definitionId);
           let shape = options?.shape;
@@ -1792,6 +1814,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     range: range && { from: range.from.toDate(), to: range.to.toDate() },
     onModeChange: mode => {
       codeActive.current = mode === "code";
+      setAuthoringMode(mode);
       if (codeActive.current) {
         session.revokeCatalogSeed();
         ++versionRequest.current;
@@ -1801,7 +1824,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     apply: (next, catalog, originKey) => {
       const applied = session.applyCodeTarget(next, catalog, originKey, datasource);
       if (applied) {
-        pendingDefinition.current = undefined;
+        pendingSelections.current = undefined;
         ++versionRequest.current;
         setVersionSelection(null);
         // Explicit Apply refreshed discovery, even if the pin did not change.
@@ -1828,6 +1851,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       explorer: state.explorer,
       editingFunctionIndex: state.editingFunctionIndex,
       onPatch: patch,
+      pendingInputs,
       onDerivedVersion: selectDerivedVersion,
       autoRun,
       isAutoRunCurrent: (key: string) => datasource === live.current.datasource && key === currentFormulaRunKey(session.query(), datasource),
