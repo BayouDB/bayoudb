@@ -47,6 +47,7 @@ export function BayouCodeInput(props: CodeInputProps) {
   const container = React.useRef<HTMLDivElement | null>(null);
   const editor = React.useRef<EditorView | null>(null);
   const live = React.useRef(props);
+  const previousSource = React.useRef(props.source);
   live.current = props;
   React.useEffect(() => {
     if (!container.current) return;
@@ -56,10 +57,15 @@ export function BayouCodeInput(props: CodeInputProps) {
         bayouLanguage, syntaxHighlighting(defaultHighlightStyle), editorTheme,
         lineNumbers(), highlightActiveLine(), lintGutter(), history(),
         EditorView.contentAttributes.of({ "aria-label": "BayouQL", spellcheck: "false", autocapitalize: "off", autocorrect: "off" }),
-        autocompletion({ override: [context => live.current.complete(context)], maxRenderedOptions: 24, activateOnTyping: true }),
+        autocompletion({ override: [context => {
+          // Don't let a pending request block completion for the next prefix.
+          context.addEventListener("abort", () => {}, { onDocChange: true });
+          return live.current.complete(context);
+        }], maxRenderedOptions: 24, activateOnTyping: true }),
         keymap.of([{ key: "Mod-Enter", run: () => { live.current.onApply(); return true; } }, ...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of(update => {
-          if (update.docChanged && !update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) === "bayouql.sync")) {
+          if (update.docChanged && !update.state.doc.eq(update.startState.doc)
+            && !update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) === "bayouql.sync")) {
             live.current.onEdit(update.state.doc.toString());
           }
         }),
@@ -74,8 +80,13 @@ export function BayouCodeInput(props: CodeInputProps) {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: props.source }, userEvent: "bayouql.sync" });
   }, [props.source]);
   React.useLayoutEffect(() => {
-    if (editor.current) closeCompletion(editor.current);
-  }, [props.completionContext]);
+    const view = editor.current;
+    const localEdit = props.source !== previousSource.current && view?.state.doc.toString() === props.source;
+    previousSource.current = props.source;
+    // CodeMirror already updates completion after typing. The React echo can
+    // change the draft's variable context without invalidating that new prefix.
+    if (view && !localEdit) closeCompletion(view);
+  }, [props.source, props.completionContext]);
   React.useEffect(() => {
     const view = editor.current;
     if (view) view.dispatch(setDiagnostics(view.state, props.diagnostics));

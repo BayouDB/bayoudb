@@ -122,10 +122,11 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
   });
   const { from, to } = range ?? fallbackRange;
   const completionKey = JSON.stringify([appliedTemplateContext,
-    parsed.ok ? draftContext : draftTemplateContext(parsed, datasource, draft.source), from.getTime(), to.getTime()]);
-  const generation = React.useRef({ key: completionKey, discovery });
-  if (generation.current.key !== completionKey || generation.current.discovery !== discovery) {
-    generation.current = { key: completionKey, discovery };
+    parsed.ok ? draftContext : draftTemplateContext(parsed, datasource, draft.source),
+    variables.map(({ value, label }) => [value, label]), from.getTime(), to.getTime()]);
+  const generation = React.useRef({ key: completionKey, discovery, datasource });
+  if (generation.current.key !== completionKey || generation.current.discovery !== discovery || generation.current.datasource !== datasource) {
+    generation.current = { key: completionKey, discovery, datasource };
   }
   const completionContext = generation.current;
   React.useLayoutEffect(() => () => { ++revision.current; }, []);
@@ -197,12 +198,12 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
   });
   const suggest = bayouQLCompletion({ ...discovery, variables, priorCatalog: draft.priorCatalog,
     acceptCatalogName: (namespace, definition) => {
+      const accepted = { namespaces: [namespace], definitions: definition === undefined ? [] : [definition] };
+      if (rememberCatalogIdentities(draft.priorCatalog, accepted) === draft.priorCatalog) return;
       cancelAction();
       setDraft(current => {
         if (!current || current.editorGeneration !== draft.editorGeneration || current.conflict) return current;
-        return { ...current, priorCatalog: rememberCatalogIdentities(current.priorCatalog, {
-          namespaces: [namespace], definitions: definition === undefined ? [] : [definition],
-        }) };
+        return { ...current, priorCatalog: rememberCatalogIdentities(current.priorCatalog, accepted) };
       });
     },
     resolveTemplate: value => datasource.resolveTemplate?.(value) ?? value,

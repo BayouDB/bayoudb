@@ -43,12 +43,40 @@ export type CodeCompletionSources = {
 // syntax and binding: suggestions must work even halfway through a token.
 const WORD = /^[A-Za-z_]\w*$/;
 const VARIABLE = /^(?:\$\w+|\$\{[^}\n]+\}|\[\[[^\]\n]+\]\])$/;
+const DELIMITED_VARIABLE_START = /^(?:\$\{|\[\[)/;
+// A bare closing delimiter (e.g. a predicate's `}`) needn't finish a reference.
+const BOUNDED_VARIABLE = /^(?:\$\{[^\s@{}\[\](),"]+\}|\[\[[^\s@{}\[\](),"]+\]\])$/;
 const RECOVERY_TOKEN = /"(?:[^"\\\n]|\\[^\n])*(?:"|\\?(?=\n|$))|\$\{[^}\n]*\}?|\[\[[^\]\n]*(?:\]\])?|\$\w*|\w+|[^\s]/g;
 type Token = { text: string; from: number; to: number };
 function text(token?: Token): string | undefined {
   if (!token) return undefined;
   if (!token.text.startsWith('"')) return token.text;
   try { return JSON.parse(token.text) as string; } catch { return undefined; }
+}
+
+// Consume only the operation's known arguments, not everything up to a
+// clause keyword: e.g. `identity range` is an argument, not a time mode.
+function analysisCallEnd(source: string, tokens: Token[], close: number): number {
+  const end = tokens[close]!.to;
+  const output = tokens[close + 1];
+  if (!output) return end;
+  const clause = tokens[close + 2];
+  switch (output.text) {
+    case "slope": case "line": return output.to;
+    case "union": case "intersection": case "difference": case "jaccard": case "intersection_ratio": {
+      if (clause?.text !== "identity") return output.to;
+      const value = tokens[close + 3];
+      if (value && (WORD.test(value.text) || /^\$\w+$/.test(value.text) || BOUNDED_VARIABLE.test(value.text)
+        || value.text.startsWith('"') && text(value) !== undefined)) return value.to;
+      return clause.to;
+    }
+    case "time_to_threshold": case "compliance": case "burn_rate": case "budget_remaining": {
+      if (clause?.text !== (output.text === "time_to_threshold" ? "threshold" : "objective")) return output.to;
+      const number = /^\s*(?:[+-]\s*)?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?![\w.])/.exec(source.slice(clause.to));
+      return number ? clause.to + number[0].length : clause.to;
+    }
+    default: return end;
+  }
 }
 
 function selector(tokens: Token[], start: number): { kind: BayouQLAst["namespace"]["kind"]; value: string } | undefined {
@@ -81,7 +109,11 @@ function catalogChoices<T>(entries: T[], name: (entry: T) => string, id: (entry:
     const label = name(entry);
     const insertion = JSON.stringify(label);
     const apply: Completion["apply"] = useId ? `id(${JSON.stringify(id(entry))})` : !accept ? insertion : (view, completion, from, to) => {
-      view.dispatch({ ...insertCompletionText(view.state, insertion, from, to), annotations: pickedCompletion.of(completion) });
+      const spec = { ...insertCompletionText(view.state, insertion, from, to), annotations: pickedCompletion.of(completion) };
+      const transaction = view.state.update(spec);
+      // An identical completion should move the cursor, not remap lint marks.
+      if (transaction.newDoc.eq(view.state.doc)) view.dispatch({ ...spec, changes: undefined });
+      else view.dispatch(transaction);
       accept(entry);
     };
     return { label, apply, type: "namespace", detail: useId ? id(entry) : undefined };
@@ -100,30 +132,44 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
     if (doc.length > MAX_BAYOUQL_LENGTH) return null;
     const source = doc.toString();
     const tokens = [...source.matchAll(RECOVERY_TOKEN)].map(match => ({ text: match[0], from: match.index, to: match.index + match[0].length }));
-    const current = tokens.findIndex(token => token.from < context.pos && token.to >= context.pos && /^[\w"$\[]/.test(token.text));
+    const current = tokens.findIndex((token, index) => token.from < context.pos && token.to >= context.pos && /^[\w"$\[]/.test(token.text)
+      && !(token.to === context.pos && (token.text === "select" || token.text === "analysis") && tokens[index + 1]?.text === "("));
     const before = tokens.filter(token => token.to <= (current === -1 ? context.pos : tokens[current]!.from));
     const last = before.at(-1)?.text;
     const partial = current === -1 ? undefined : tokens[current];
     const from = partial?.from ?? context.pos;
     const to = partial?.to ?? context.pos;
     const prefix = source.slice(from, context.pos);
-    let replacementEnd = to;
+    let replacementEnd = partial && (partial.text.startsWith('"') && text(partial) === undefined
+      || DELIMITED_VARIABLE_START.test(partial.text) && !BOUNDED_VARIABLE.test(partial.text)) ? context.pos : to;
     const matching = (options: Completion[], end = replacementEnd) => {
       const query = (prefix.startsWith('"') ? (text({ text: prefix.endsWith('"') && prefix.length > 1 ? prefix : `${prefix}"`, from, to }) ?? prefix.slice(1)) : prefix).toLowerCase();
       const filtered = options.filter(option => option.label.toLowerCase().includes(query) || option.detail?.toLowerCase().startsWith(query)).slice(0, 100);
       return context.aborted || !filtered.length ? null : { from, to: end, options: filtered, filter: false };
     };
+    const selectorEnd = () => {
+      // A later value's opening quote can look like the selector's closing
+      // quote. Prefer the authored prefix if only that repair parses.
+      return prefix.startsWith('"') && context.pos < replacementEnd && !parseBayouQL(source).ok
+        && parseBayouQL(`${source.slice(0, from)}"name"${source.slice(context.pos)}`).ok ? context.pos : replacementEnd;
+    };
     const functions = (options: Completion[], analysis = false) => {
       // Suggestions insert whole calls, so replace any existing argument list.
-      if (current >= 0 && tokens[current + 1]?.text === "(") {
+      let open = current + 1;
+      if (current < 0) {
+        if (last !== "select" && last !== "analysis" && last !== ",") return matching(options);
+        open = before.length;
+        if (WORD.test(tokens[open]?.text ?? "")) open++;
+      }
+      if (tokens[open]?.text === "(") {
         let depth = 0;
-        for (let i = current + 1; i < tokens.length; i++) {
+        for (let i = open; i < tokens.length; i++) {
           const token = tokens[i]!;
           if (token.text === "(") depth++;
           else if (token.text === ")" && --depth === 0) {
-            // An analysis suggestion also supplies any operation-specific clauses.
-            if (analysis) while (tokens[i + 1] && !["every", "range", "offset", "legend", "sampling"].includes(tokens[i + 1]!.text)) i++;
-            return matching(options, tokens[i]!.to);
+            const joined = (last === "select" || last === "analysis") && before.at(-1)?.to === from;
+            return matching(joined ? options.map(option => ({ ...option, apply: ` ${option.label}` })) : options,
+              analysis ? analysisCallEnd(source, tokens, i) : token.to);
           }
         }
       }
@@ -143,7 +189,7 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
     if (last === "select") return functions([...BAYOUQL_FUNCTIONS]);
     try {
       if (last === "namespace") return matching([...catalogChoices(await sources.namespaces(), item => item.name, item => item.id,
-        item => !!sources.priorCatalog?.namespaces.some(prior => prior.name === item.name && prior.id.toLowerCase() !== item.id.toLowerCase()), sources.acceptCatalogName), ...variables]);
+        item => !!sources.priorCatalog?.namespaces.some(prior => prior.name === item.name && prior.id.toLowerCase() !== item.id.toLowerCase()), sources.acceptCatalogName), ...variables], selectorEnd());
       const namespace = selector(before, 1);
       if (!namespace) return context.explicit ? matching(variables) : null;
       const namespaces = await sources.namespaces();
@@ -162,7 +208,7 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       if (metricAt === before.length - 1) return matching([...catalogChoices(candidates, item => item.name, item => item.definitionId,
         item => hasTemplate(namespace.value) || !!sources.priorCatalog?.definitions.some(prior => prior.namespaceId.toLowerCase() === namespaceId.toLowerCase()
           && prior.kind === item.kind && prior.name === item.name && prior.definitionId.toLowerCase() !== item.definitionId.toLowerCase()),
-        sources.acceptCatalogName && (definition => sources.acceptCatalogName!(selectedNamespace, definition))), ...variables]);
+        sources.acceptCatalogName && (definition => sources.acceptCatalogName!(selectedNamespace, definition))), ...variables], selectorEnd());
       if (metricAt === -1) return matching(["metric", "derived", "let"].map(label => ({ label, apply: `${label} ` })));
       const selected = selector(before, metricAt + 1);
       const definitionId = boundId(selected, candidates, item => item.definitionId, item => item.name, sources.resolveTemplate);

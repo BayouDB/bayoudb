@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { MAX_QUERY_VERSIONS } from "../../web/lib/query/contract";
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
@@ -86,6 +86,31 @@ test("bayouQLCompletion scopes catalog names and suggests pinned IDs in variable
   expect((await at('namespace $ns\nmetric Use'))?.options).toContainEqual(expect.objectContaining({ label: metric.name, apply: `id("${id}")` }));
   expect((await at('namespace "Production"\nmetric "User latency" @'))?.options.map(option => option.label)).toEqual(["current", "3", "all"]);
   expect((await at('namespace "Production"\nmetric "User latency" select per'))?.options).toContainEqual(expect.objectContaining({ label: "percentiles(0.99)", info: expect.any(String) }));
+});
+
+test("bayouQLCompletion preserves selectors' following version and predicates while recovering incomplete tokens", async () => {
+  const { at } = completions();
+  const statements = [
+    ['namespace ', '"Prod', '', '\nmetric "User latency" @3 {region in (EU)} select avg()', ns.name, '"Production"'],
+    ['namespace ', '"Prod', '', ' metric "User latency" @3 {region in (EU)} select avg()', ns.name, '"Production"'],
+    ['namespace Production\nderived ', '"Sav', '', ' @1 {region in (EU)} range', derived.name, '"Saved share"'],
+    ['namespace Production\nmetric ', '"Us', '', ' @3 {region in (EU)}\nselect avg()', metric.name, '"User latency"'],
+    ['namespace Production\nmetric ', '"Us', '', ' @3 {region in ("EU")}\nselect avg()', metric.name, '"User latency"'],
+    ['namespace Production\nmetric ', '"Us', 'er latency"', ' @3 {region in (EU)}\nselect avg()', metric.name, '"User latency"'],
+    ['namespace Production\nmetric ', '"Us', 'er @1 latency"', ' @3 {region in (EU)}\nselect avg()', metric.name, '"User latency"'],
+    ['namespace Production\nmetric ', '[[reg', '', ' @3 {region in (EU)}\nselect avg()', '[[region]]', '[[region]]'],
+    ['namespace Production\nmetric ', '${reg', '', ' @3 {region in (EU)}\nselect avg()', '${region}', '${region}'],
+    ['namespace Production\nmetric ', '${reg', 'ion:raw}', ' @3 {region in (EU)}\nselect avg()', '${region}', '${region}'],
+    ['namespace Production\nmetric ', '[[reg', 'ion:raw]]', ' @3 {region in (EU)}\nselect avg()', '[[region]]', '[[region]]'],
+  ] as const;
+  for (const [head, prefix, tail, suffix, label, insertion] of statements) {
+    const source = head + prefix + tail + suffix;
+    const result = await at(source, head.length + prefix.length);
+    expect(result?.options.map(option => option.label)).toContain(label);
+    const completed = source.slice(0, result!.from) + insertion + source.slice(result!.to);
+    expect(completed).toBe(head + insertion + suffix);
+    expect(parseBayouQL(completed).ok).toBe(true);
+  }
 });
 
 test("bayouQLCompletion discovers scoped literal values and dashboard-variable references in an incomplete predicate", async () => {
@@ -281,8 +306,12 @@ test("bayouQLCompletion replaces existing function calls without touching the su
   const analysisPrefix = 'namespace Production let A = metric "User latency" @3 select sum() analysis ';
   const cases = [
     { prefix: metricPrefix, partial: "av", suffix: "() by (region)", label: "avg()", expectedTail: " by (region)" },
+    { prefix: metricPrefix, partial: "", suffix: "() by (region)", label: "avg()", expectedTail: " by (region)" },
+    { prefix: metricPrefix, partial: "", suffix: "avg() by (region)", label: "sum()", expectedTail: " by (region)" },
     { prefix: `${metricPrefix}sum(), `, partial: "per", suffix: " (0.5, 0.95) range", label: "percentiles(0.99)", expectedTail: " range" },
     { prefix: analysisPrefix, partial: "tre", suffix: "(A) slope every 5m", label: "trend(A) slope", expectedTail: " every 5m" },
+    { prefix: analysisPrefix, partial: "", suffix: "(A) line every 5m", label: "trend(A) slope", expectedTail: " every 5m" },
+    { prefix: analysisPrefix, partial: "tre", suffix: '(A) time_to_threshold threshold - 1.25e+2 every 5m legend "slope"', label: "trend(A) slope", expectedTail: ' every 5m legend "slope"' },
   ];
   for (const { prefix, partial, suffix, label, expectedTail } of cases) {
     const source = prefix + partial + suffix;
@@ -292,6 +321,34 @@ test("bayouQLCompletion replaces existing function calls without touching the su
     expect(next).toBe(prefix + label + expectedTail);
     expect(parseBayouQL(next).ok).toBe(true);
   }
+  const joined = metricPrefix.trimEnd();
+  const source = `${joined}() by (region)`;
+  const result = await at(source, joined.length);
+  expect(result?.options).toContainEqual(expect.objectContaining({ label: "avg()", apply: " avg()" }));
+  expect(source.slice(0, result!.from) + " avg()" + source.slice(result!.to)).toBe(`${metricPrefix}avg() by (region)`);
+});
+
+test("bayouQLCompletion consumes analysis arguments before the real time mode and legend", async () => {
+  const { at } = completions();
+  const head = 'namespace Production let A = metric "User latency" @3 select count() let B = metric "User latency" @3 select count() analysis ';
+  for (const [name, operation, suffix, suggestion, time] of [
+    ["set", "(A, B) intersection identity range", "", "set(A, B) intersection", "series"],
+    ["set", '(A, B) union identity legend', ' range legend "Real legend"', "set(A, B) intersection", "range"],
+    ["set", '(A, B) difference identity "every"', ' every 5m legend "Window"', "set(A, B) intersection", "series"],
+    ["set", '(A, B) jaccard identity $region', ' legend "Variable identity"', "set(A, B) intersection", "series"],
+    ["slo", '(A, B) burn_rate objective +.9e+0', ' range legend "SLO"', "slo(A, B) compliance objective 0.99", "range"],
+    ["correlation", '(A, B)', ' every 5m legend range', "correlation(A, B)", "series"],
+  ] as const) {
+    const source = head + name + operation + suffix;
+    const result = await at(source, head.length + name.length);
+    expect(result?.options.map(option => option.label)).toContain(suggestion);
+    const completed = source.slice(0, result!.from) + suggestion + source.slice(result!.to);
+    expect(completed).toBe(head + suggestion + suffix);
+    expect(parseBayouQL(completed)).toMatchObject({ ok: true, value: { time: { value: time } } });
+  }
+  const source = head + 'set(A, B) intersection identity range unexpected legend "Still here"';
+  const result = await at(source, head.length + "set".length);
+  expect(source.slice(result!.to)).toBe(' unexpected legend "Still here"');
 });
 
 test("draftTemplateContext detects draft-only variables recovering and changing multi-value selections without source edits", async () => {
@@ -312,3 +369,79 @@ test("draftTemplateContext detects draft-only variables recovering and changing 
   variables.draftOnly = ["console", "handheld"];
   expect(context()).not.toBe(first);
 });
+
+const codeMirrorEditorTest = "BayouQLEditor refreshes typed completion, rejects stale results, and keeps lint on identical picks";
+test(codeMirrorEditorTest, async () => {
+  const { BAYOUQL_CLIENT_TEST } = process.env;
+  if (!BAYOUQL_CLIENT_TEST) {
+    // The plugin suite uses react-server for shared web code. Run the actual
+    // React/CodeMirror editor with the web workspace's client and DOM harness.
+    const result = Bun.spawnSync([process.execPath, "test", import.meta.path, "--test-name-pattern", codeMirrorEditorTest], {
+      env: { ...process.env, BAYOUQL_CLIENT_TEST: "1" },
+      stdout: "pipe", stderr: "pipe", timeout: 8000,
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return;
+  }
+  await import("../../web/test-preload.dom");
+  const React = require("../../web/node_modules/react") as typeof import("react")["default"];
+  // Grafana supplies this external in production; use the same React instance
+  // as the web workspace's DOM renderer here.
+  mock.module("react", () => ({ ...React, default: React }));
+  const { render, fireEvent, waitFor, act } = await import("../../web/node_modules/@testing-library/react/pure");
+  const { BayouQLEditor } = await import("../src/code-editor");
+  const { EditorView } = await import("@codemirror/view");
+  const { diagnosticCount } = await import("@codemirror/lint");
+  const { acceptCompletion, completionStatus, currentCompletions, startCompletion } = await import("@codemirror/autocomplete");
+  const { datasource } = harness();
+  const props = {
+    target: { refId: "A", namespaceId: ns.id, definitionId: metric.definitionId, aggregations: [{ kind: "avg" as const }] },
+    catalog: { namespaces: [ns], definitions: [metric] }, datasource,
+    variables: [{ value: "$region" }, { value: "$replica" }, { value: "$rack" }], templateContext: "",
+    apply: () => undefined, builder: () => null,
+  };
+  const element = (range?: { from: Date; to: Date }) => React.createElement(BayouQLEditor, { ...props, range }) as Parameters<typeof render>[0];
+  const screen = render(element());
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    const view = EditorView.findFromDOM(screen.container.querySelector(".cm-editor")!)!;
+    const setSource = (source: string, anchor = source.length) => act(() => view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: source }, selection: { anchor },
+    }));
+    const type = (insert: string) => act(() => {
+      const from = view.state.selection.main.head;
+      view.dispatch({ changes: { from, insert }, selection: { anchor: from + insert.length }, userEvent: "input.type" });
+    });
+    const labels = () => currentCompletions(view.state).map(item => item.label).sort();
+    const prefix = 'namespace Production metric "User latency"';
+    const invalid = `${prefix} select avg() by (missing)`;
+    setSource(invalid, prefix.indexOf('"User') + 1);
+    await waitFor(() => expect(diagnosticCount(view.state)).toBe(1));
+    act(() => { startCompletion(view); });
+    await waitFor(() => expect(labels()).toContain(metric.name));
+    await act(async () => { await Bun.sleep(80); expect(acceptCompletion(view)).toBe(true); });
+    expect(view.state.doc.toString()).toBe(invalid);
+    expect(diagnosticCount(view.state)).toBe(1);
+    expect(screen.getByRole("status").textContent).toContain('"missing" is not a grouping label');
+
+    const beforeValue = `${prefix} {region in (`;
+    setSource(`${beforeValue})} select avg()`, beforeValue.length);
+    type("$r");
+    await waitFor(() => expect(labels()).toEqual(["$rack", "$region", "$replica"]));
+    type("e");
+    await waitFor(() => expect(labels()).toEqual(["$region", "$replica"]));
+
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<string[]>();
+    datasource.getLabelValues = () => { started.resolve(); return pending.promise; };
+    setSource(`${beforeValue})} select avg()`, beforeValue.length);
+    act(() => { startCompletion(view); });
+    await started.promise;
+    screen.rerender(element({ from: new Date(100), to: new Date(200) }));
+    await act(async () => { pending.resolve(["stale option"]); await Bun.sleep(100); });
+    expect(completionStatus(view.state)).toBeNull();
+    expect(labels()).toEqual([]);
+  } finally {
+    screen.unmount();
+  }
+}, 10_000);
