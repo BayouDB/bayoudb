@@ -29,7 +29,8 @@ try {
   relay = Bun.serve({ hostname: "0.0.0.0", port: 0, async fetch(request) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/query/v1")) return new Response(null, { status: 404 });
-    return fetch(`${fixture.controlOrigin}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, body: request.method === "GET" ? undefined : await request.arrayBuffer() });
+    // Forward compressed bodies unchanged: the browser decodes Content-Encoding.
+    return fetch(`${fixture.controlOrigin}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, decompress: false, body: request.method === "GET" ? undefined : await request.arrayBuffer() });
   } });
   expect((await grafana("/api/datasources", { method: "POST", body: JSON.stringify({ uid, name: uid, type: "bayoudb-datasource", access: "proxy", jsonData: { apiUrl: `http://host.docker.internal:${relay.port}` }, secureJsonData: { queryKey: key.key } }) })).status).toBe(200);
   createdDatasource = true;
@@ -85,6 +86,16 @@ try {
   await expect(page.getByLabel("Metric", { exact: true })).toHaveValue("$metric");
   await expect(page.getByRole("button", { name: "Remove Add filter value $region", exact: true })).toBeVisible();
   await page.getByTestId("bayou-metric-editor").screenshot({ path: path.join(evidence, "grafana-templating-editor.png") });
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "BayouQL", exact: true });
+  for (const variable of ["$namespace", "$metric", "$region"]) await expect(editor).toContainText(variable);
+  await editor.press("Control+a");
+  await page.keyboard.insertText("namespace $namespace metric $metric {region in ($region)} select max() by (region) range");
+  await editor.press("Control+Enter");
+  await expect.poll(() => requests.some(request => request.source?.aggregation?.kind === "max" && request.filters?.[0]?.values.length === 2)).toBe(true);
+  await page.getByRole("button", { name: "Builder", exact: true }).click();
+  await expect(page.getByLabel("Metric", { exact: true })).toHaveValue("$metric");
+  await expect(page.getByRole("button", { name: "Remove Add filter value $region", exact: true })).toBeVisible();
   await page.goto(`${url}?editview=variables&editIndex=3`);
   await expect(page.getByTestId("bayou-variable-editor")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByLabel("Query type", { exact: true })).toHaveValue("Label values");
@@ -102,7 +113,7 @@ try {
   const persisted = await (await grafana(`/api/dashboards/uid/${uid}`)).json();
   expect(persisted.dashboard.panels[0].targets[0]).toMatchObject(target);
   expect(persisted.dashboard.templating.list.find((variable) => variable.name === "platform").query.filters).toEqual([{ label: "region", op: "in", values: ["${region}"] }]);
-  await writeFile(path.join(evidence, "grafana-templating.json"), JSON.stringify({ passed: true, grafana: "12.4.6", checks: ["chained queries", "default All", "comma literals", "repeated-panel scopes", "numeric formula", "URL selection", "template-preserving panel editor", "custom variable editor", "save and reload"], errors, failures }, null, 2));
+  await writeFile(path.join(evidence, "grafana-templating.json"), JSON.stringify({ passed: true, grafana: "12.4.6", checks: ["chained queries", "default All", "comma literals", "repeated-panel scopes", "numeric formula", "URL selection", "template-preserving panel editor", "BayouQL template round trip", "custom variable editor", "save and reload"], errors, failures }, null, 2));
   console.log("Grafana templating acceptance passed");
 } catch (error) {
   console.error(error);
