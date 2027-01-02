@@ -191,8 +191,13 @@ test("an earlier echo of a repeated namespace selection cannot acknowledge the l
   const [first, intermediate, latest] = commits.map(({ next }) => next);
   expect(first).toEqual(latest);
   expect(first).not.toBe(latest);
-  for (const stale of [first!, intermediate!]) {
-    session.synchronizeQuery({ ...stale, hide: false });
+  for (const stale of [
+    { ...first!, hide: false },
+    { ...target },
+    { ...first!, filters: [], timeMode: "series" as const },
+    { ...intermediate!, hide: false },
+  ]) {
+    session.synchronizeQuery(stale);
     expect(session.query()).toBe(latest);
   }
   const acknowledgement = { ...latest!, hide: false };
@@ -737,6 +742,45 @@ test("superseded Code and Builder echoes do not replace the latest local target 
   expect(session.query()).toBe(target);
 });
 
+test("EditorSession acknowledges a round trip only after observing the intervening edit", () => {
+  const base: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
+  const commits: BayouQuery[] = [];
+  const session = new EditorSession({ query: () => base, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: { getNamespaces: async () => [], getQueryDefinitions: async () => [], getLabelValues: async () => [] },
+    changed: () => {}, commit: next => commits.push(next) });
+  session.patchTarget({ aggregations: [{ kind: "avg" }] });
+  session.patchTarget({ aggregations: base.aggregations });
+  const roundTrip = session.query();
+  for (const stale of [base, { ...base, hide: false }, { ...base, filters: [] }]) {
+    session.synchronizeQuery(stale);
+    expect(session.query()).toBe(roundTrip);
+  }
+  session.synchronizeQuery({ ...commits[0]!, hide: false });
+  expect(session.query()).toBe(roundTrip);
+  const acknowledgement = { ...roundTrip, hide: false };
+  session.synchronizeQuery(acknowledgement);
+  expect(session.query()).toBe(acknowledgement);
+  const replacement = { ...commits[0]!, datasource: { uid: "replacement" } };
+  session.synchronizeQuery(replacement);
+  expect(session.query()).toBe(replacement);
+  session.patchTarget({ bucketSeconds: 60 });
+  expect(commits.at(-1)).toEqual({ ...replacement, bucketSeconds: 60 });
+});
+
+test("EditorSession acknowledges adjacent commits with the same authored fields as one target", () => {
+  const base: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id };
+  const session = new EditorSession({ query: () => base, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: { getNamespaces: async () => [], getQueryDefinitions: async () => [], getLabelValues: async () => [] },
+    changed: () => {}, commit: () => {} });
+  session.patchTarget({ bucketSeconds: 60 });
+  session.patchTarget({ hide: false });
+  const acknowledgement = { ...session.query(), filters: [] };
+  session.synchronizeQuery(acknowledgement);
+  expect(session.query()).toBe(acknowledgement);
+  session.synchronizeQuery(base);
+  expect(session.query()).toBe(base);
+});
+
 test("EditorSession keeps a pending edit through reordered prop deliveries and releases it to the host", () =>
   hegel.test(tc => {
     const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
@@ -763,8 +807,9 @@ test("EditorSession keeps a pending edit through reordered prop deliveries and r
       session.patchTarget({ aggregations: base.aggregations });
       const roundTrip = session.query();
       expect(codeDraftTargetKey(roundTrip)).toBe(codeDraftTargetKey(base));
-      const before = tc.draw(gs.permutations([base, edited]), "before a distinct edit");
-      for (const stale of before) {
+      // Before Grafana reports the intermediate edit, the base fields are
+      // still stale. After that progress they can acknowledge the round trip.
+      for (const stale of [base, edited]) {
         session.synchronizeQuery(tc.draw(gs.booleans()) ? stale : normalize(stale));
         expect(session.query()).toBe(roundTrip);
       }
@@ -1011,6 +1056,42 @@ test.each(["failed discovery", "newly readable namespace"])("selectNamespace pre
   expect(session.snapshot()).toMatchObject({ definitions: [first, selected], namespacesError: null, definitionsError: null });
   expect(commits).toEqual([{ next: { ...target, namespaceId: namespace.id }, run: false }]);
   expect(session.query()).toEqual({ ...target, namespaceId: namespace.id });
+});
+
+test.each([true, false])("selectNamespace transfers only owned seed permission after failed namespace discovery (owned: %s)", async owned => {
+  const namespace = { ...alternateNamespace, id: "aabbccdd-0000-0000-0000-000000000000" };
+  const definition = metric(namespace.id, "new-metric");
+  const target: BayouQuery = { refId: "A", namespaceId: "$ns" };
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  const catalogRequests: string[] = [];
+  let namespaceRequests = 0;
+  const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: {
+      resolveTemplate: value => value === "$ns" ? namespace.id.toUpperCase() : value,
+      getNamespaces: async () => {
+        if (++namespaceRequests === 1) throw new Error("Discovery unavailable");
+        return [namespace];
+      },
+      getQueryDefinitions: async id => { catalogRequests.push(id); return [definition]; },
+      getLabelValues: async () => [],
+    }, changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
+  await session.start();
+  expect(session.snapshot().namespacesError).toBe("Discovery unavailable");
+  if (!owned) session.revokeCatalogSeed();
+  session.selectNamespace(namespace.id);
+  await settle();
+  const equivalent = { ...target, namespaceId: namespace.id };
+  expect(namespaceRequests).toBe(2);
+  expect(catalogRequests).toEqual([namespace.id]);
+  expect(session.snapshot()).toMatchObject({ definitions: [definition], namespacesError: null, definitionsError: null });
+  expect(commits[0]).toEqual({ next: equivalent, run: false });
+  if (owned) {
+    expect(commits).toHaveLength(2);
+    expect(commits[1]).toMatchObject({ next: { ...equivalent, definitionId: definition.definitionId }, run: true });
+  } else {
+    expect(commits).toHaveLength(1);
+    expect(session.query()).toEqual(equivalent);
+  }
 });
 
 test("selectNamespace refreshes visibility before seeding a newly readable literal UUID", async () => {

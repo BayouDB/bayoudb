@@ -279,11 +279,13 @@ export class EditorSession {
     const key = codeDraftTargetKey(query);
     const edit = this.pendingEdit;
     if (edit) {
-      // Copies of the pre-edit prop cannot acknowledge a round trip. For
-      // local commits, match the earliest outstanding occurrence: delivery
-      // can skip commits, but identical targets do not identify a later one.
-      if (key === edit.base) return;
+      // Another copy of the last acknowledged target cannot acknowledge a
+      // later occurrence, even if stale deliveries appeared between copies.
+      if (key === edit.commits[edit.nextIndex - 1]) return;
       const index = edit.commits.indexOf(key, edit.nextIndex);
+      // A pre-edit copy is stale unless we've observed progress toward a
+      // local commit that returns to the base fields.
+      if (key === edit.base && (edit.nextIndex === 0 || index === -1)) return;
       if (index !== -1 && index < edit.commits.length - 1) {
         edit.nextIndex = index + 1;
         return;
@@ -316,7 +318,8 @@ export class EditorSession {
     const key = codeDraftTargetKey(next);
     const edit = this.pendingEdit ??= { target: next, base: codeDraftTargetKey(this.deliveredTarget), commits: [], nextIndex: 0 };
     edit.target = next;
-    edit.commits.push(key);
+    // Adjacent commits with the same authored fields need only one acknowledgement.
+    if (edit.commits.at(-1) !== key) edit.commits.push(key);
     this.revokeSeedIfTargetChanged(key);
   }
 
@@ -492,7 +495,8 @@ export class EditorSession {
     const scope = canonicalSelectorId(this.resolved(namespaceId));
     const previous = query.namespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(query.namespaceId));
     if (scope === previous) {
-      this.commit({ ...query, namespaceId }, false);
+      const ownsSeed = this.catalogSeed?.scope === scope && this.catalogSeed.key === codeDraftTargetKey(query);
+      this.commit({ ...query, namespaceId }, false, ownsSeed ? scope : undefined);
       if (!this.state.namespaces.some(({ id }) => id === scope)) this.retryDefinitions();
       return;
     }
