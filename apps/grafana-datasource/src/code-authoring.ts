@@ -60,15 +60,23 @@ export function rememberCatalogIdentities(prior: BayouQLCatalog, next: BayouQLCa
   } : prior;
 }
 
-export function draftTemplateContext(parsed: ReturnType<typeof parseBayouQL>, datasource: CodeAuthoringSources): string {
-  if (!parsed.ok) return "";
+export function draftTemplateContext(parsed: ReturnType<typeof parseBayouQL>, datasource: CodeAuthoringSources, incompleteSource?: string): string {
+  if (!parsed.ok && incompleteSource === undefined) return "";
   const references = new Set<string>();
   const collect = (value: unknown) => {
     if (typeof value === "string") {
       for (const [reference] of value.matchAll(/\$\w+|\$\{[^}]+\}|\[\[[^\]]+\]\]/g)) references.add(reference);
     } else if (value !== null && typeof value === "object") Object.values(value).forEach(collect);
   };
-  collect(parsed.value);
+  if (parsed.ok) collect(parsed.value);
+  else if (incompleteSource !== undefined) {
+    // Completion can discover from incomplete text even though lint and Apply
+    // require a valid AST. Include references in intact JSON strings as well.
+    collect(incompleteSource);
+    for (const [quoted] of incompleteSource.matchAll(/"(?:[^"\\\n]|\\[^\n])*"/g)) {
+      try { collect(JSON.parse(quoted)); } catch { /* Not an intact JSON string. */ }
+    }
+  }
   // Probe list interpolation so multi-value changes (and recoveries from
   // unresolved variables) are visible even before the draft is applied.
   const resolved = [...references].map(value => {
@@ -76,7 +84,7 @@ export function draftTemplateContext(parsed: ReturnType<typeof parseBayouQL>, da
       return datasource.applyTemplateVariables({ refId: "", filters: [{ label: "context", op: "in", values: [value] }] }).filters?.[0]?.values;
     } catch (cause) { return cause instanceof Error ? cause.message : "Variable interpolation failed"; }
   });
-  const legend = parsed.value.legend?.value;
+  const legend = parsed.ok ? parsed.value.legend?.value : undefined;
   if (legend && hasTemplate(legend)) {
     // Legend interpolation uses Grafana's display text instead of its values.
     try {

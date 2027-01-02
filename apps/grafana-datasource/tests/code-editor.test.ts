@@ -156,6 +156,36 @@ test("bayouQLCompletion retains global and input offsets while editing an empty 
     version: { mode: "number", number: 3 }, filters: [{ label: "platform", op: "in", values: ["desktop"] }], offsetSeconds: 8 * 86400 }, label: "region", valueType: "numeric" }]);
 });
 
+test("bayouQLCompletion repairs an unfinished quoted filter value without consuming its query suffix", async () => {
+  const prefix = 'namespace Production metric "User latency" {region in (';
+  for (const [value, suffix, filters] of [
+    ['"a', ')} select avg() offset 7d', []],
+    ['"andr', ', "second"), platform in ("desktop")} select avg() offset 7d', [{ label: "platform", op: "in", values: ["desktop"] }]],
+    ['"a', ') within a valid value")} select avg() offset 7d', []],
+  ] as const) {
+    const { at, values } = completions();
+    const source = prefix + value + suffix;
+    const result = await at(source, prefix.length + value.length);
+    expect(result?.options).toContainEqual(expect.objectContaining({ label: "android", apply: '"android"' }));
+    const completed = source.slice(0, result!.from) + '"android"' + source.slice(result!.to);
+    const remaining = suffix.startsWith(") within") ? suffix.slice(suffix.indexOf('"') + 1) : suffix;
+    expect(completed).toBe(prefix + '"android"' + remaining);
+    expect(parseBayouQL(completed).ok).toBe(true);
+    expect(values[0]?.target).toMatchObject({ filters, offsetSeconds: 7 * 86400 });
+  }
+});
+
+test("bayouQLCompletion falls back to a safe range if discovery fails after recovering a quoted value", async () => {
+  const { at, datasource } = completions();
+  datasource.getLabelValues = async () => { throw new Error("Discovery failed"); };
+  const prefix = 'namespace Production metric "User latency" {region in ("';
+  const suffix = ')} select avg() offset 7d';
+  const result = await at(prefix + suffix, prefix.length);
+  expect(result?.options.map(option => option.label)).toEqual(["$region", "$ns"]);
+  expect(result?.from).toBe(prefix.length - 1);
+  expect(result?.to).toBe(prefix.length);
+});
+
 test("bayouQLCompletion offers @all only within the query version bound", async () => {
   const { datasource } = harness();
   for (const count of [MAX_QUERY_VERSIONS, MAX_QUERY_VERSIONS + 1]) {

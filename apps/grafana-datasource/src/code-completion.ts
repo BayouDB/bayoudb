@@ -43,7 +43,7 @@ export type CodeCompletionSources = {
 // syntax and binding: suggestions must work even halfway through a token.
 const WORD = /^[A-Za-z_]\w*$/;
 const VARIABLE = /^(?:\$\w+|\$\{[^}\n]+\}|\[\[[^\]\n]+\]\])$/;
-const RECOVERY_TOKEN = /"(?:[^"\\\n]|\\[^\n])*(?:"|(?=\n|$))|\$\{[^}\n]*\}?|\[\[[^\]\n]*(?:\]\])?|\$\w*|\w+|[^\s]/g;
+const RECOVERY_TOKEN = /"(?:[^"\\\n]|\\[^\n])*(?:"|\\?(?=\n|$))|\$\{[^}\n]*\}?|\[\[[^\]\n]*(?:\]\])?|\$\w*|\w+|[^\s]/g;
 type Token = { text: string; from: number; to: number };
 function text(token?: Token): string | undefined {
   if (!token) return undefined;
@@ -107,7 +107,8 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
     const from = partial?.from ?? context.pos;
     const to = partial?.to ?? context.pos;
     const prefix = source.slice(from, context.pos);
-    const matching = (options: Completion[], end = to) => {
+    let replacementEnd = to;
+    const matching = (options: Completion[], end = replacementEnd) => {
       const query = (prefix.startsWith('"') ? (text({ text: prefix.endsWith('"') && prefix.length > 1 ? prefix : `${prefix}"`, from, to }) ?? prefix.slice(1)) : prefix).toLowerCase();
       const filtered = options.filter(option => option.label.toLowerCase().includes(query) || option.detail?.toLowerCase().startsWith(query)).slice(0, 100);
       return context.aborted || !filtered.length ? null : { from, to: end, options: filtered, filter: false };
@@ -197,7 +198,7 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       if (before[paren - 1]?.text !== "in") return matching(variables);
       // The predicate immediately before this value list supplies its label.
       const label = text(before[paren - (before[paren - 2]?.text === "not" ? 3 : 2)]);
-      if (!label || !labels?.some(item => item.name === sources.resolveTemplate(label)) || context.aborted) return matching(variables);
+      if (!label || context.aborted) return null;
 
       // Keep only complete preceding predicates of this input, parsed by the
       // same grammar. Do not send the value currently being authored.
@@ -210,13 +211,32 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       }
       const prefixFilters = preceding < 0 ? "" : `${source.slice(before[brace]!.from, before[preceding]!.from)} }`;
       let parsed = parseBayouQL(source);
+      if (!parsed.ok && partial?.text.startsWith('"')) {
+        // An unfinished quote can swallow the list delimiter, or even borrow
+        // an opening quote from a later value. Find the delimiter from the
+        // cursor and let the compiler check the repaired value in context.
+        const tail = source.slice(context.pos, to).match(/^(?:\\[^\n]|[^\\",)\n])*(?=[,)])/);
+        if (tail) {
+          const end = context.pos + tail[0].trimEnd().length;
+          const repaired = parseBayouQL(`${source.slice(0, from)}""${source.slice(end)}`);
+          if (repaired.ok || text(partial) === undefined) {
+            replacementEnd = end;
+            parsed = repaired;
+          }
+        } else if (text(partial) === undefined) {
+          // No reliable end: never replace the rest of the line blindly.
+          replacementEnd = context.pos;
+        }
+      }
       if (!parsed.ok) {
         // An empty or partial list should not discard the rest of an otherwise
         // valid query (notably the input and global offsets after the cursor).
         const listStart = before[paren]!.to;
-        const listEnd = tokens.find(token => token.from >= context.pos && token.text === ")");
-        if (listEnd) parsed = parseBayouQL(`${source.slice(0, listStart)}""${source.slice(listEnd.from)}`);
+        const afterValue = source.slice(replacementEnd);
+        const listEnd = [...afterValue.matchAll(RECOVERY_TOKEN)].find(token => token[0] === ")");
+        if (listEnd) parsed = parseBayouQL(`${source.slice(0, listStart)}""${afterValue.slice(listEnd.index)}`);
       }
+      if (!labels?.some(item => item.name === sources.resolveTemplate(label))) return matching(variables);
       const prefixParsed = parseBayouQL(`namespace id(${JSON.stringify(namespaceId)}) ${kind === "metric" ? "metric" : "derived"} id(${JSON.stringify(definition.definitionId)}) ${prefixFilters}${kind === "metric" ? " select count()" : ""}`);
       if (!prefixParsed.ok || !("filters" in prefixParsed.value.body)) return matching(variables);
       const body = parsed.ok ? parsed.value.body : undefined;

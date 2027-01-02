@@ -215,7 +215,7 @@ async function render(overrides: Partial<FormProps> & { query: BayouQuery; disco
   const tree = BayouQLEditor({ target: form.query, catalog: { namespaces: form.namespaces, definitions: form.definitions },
     datasource: { getNamespaces: async () => form.namespaces, getQueryDefinitions: async () => form.definitions,
       getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
-    range: () => ({ from: new Date(0), to: new Date(1) }), variables: form.templateOptions ?? [], templateContext: "",
+    range: { from: new Date(0), to: new Date(1) }, variables: form.templateOptions ?? [], templateContext: "",
     apply: () => undefined, builder: () => QueryEditorForm(form),
   });
   return { tree, patches, requested, explorer, editing };
@@ -242,7 +242,7 @@ async function codeEditor() {
     target: baseQuery, catalog: { namespaces: [namespace, alternate], definitions: [definition!] },
     datasource: { getNamespaces: async () => [namespace, alternate], getQueryDefinitions: async id => available.filter(item => item.namespaceId === id),
       getDerivedVersions: async () => [], getLabelValues: async () => [], applyTemplateVariables: query => query },
-    range: () => ({ from: new Date(0), to: new Date(1) }), variables: [], templateContext: "",
+    range: { from: new Date(0), to: new Date(1) }, variables: [], templateContext: "",
     apply: target => {
       props.target = { ...target, refId: props.target.refId };
       applied.push(props.target);
@@ -320,6 +320,68 @@ test("Code resets a clean draft on host or datasource replacement and never reus
     editor.props.datasource = { ...editor.props.datasource };
     editor.redraw();
     expect(editor.text()).toContain("cannot be applied here");
+  } finally { editor.close(); }
+});
+
+test("Code invalidates outstanding completion on draft-only selector and range changes, not prefix edits", async () => {
+  const editor = await codeEditor();
+  try {
+    const selection = { platform: ["desktop"] };
+    const { BayouTemplating } = await import("../src/templating");
+    const { templateService } = await import("./template-service");
+    const templating = new BayouTemplating(templateService(selection));
+    editor.props.datasource.applyTemplateVariables = query => templating.query(query);
+    editor.props.datasource.resolveTemplate = value => templating.scalar(value);
+    editor.props.range = undefined;
+    const requests: { result: ReturnType<typeof Promise.withResolvers<string[]>>; from: number; to: number }[] = [];
+    editor.props.datasource.getLabelValues = (_query, _label, _type, from, to) => {
+      const result = Promise.withResolvers<string[]>();
+      requests.push({ result, from: from.getTime(), to: to.getTime() });
+      return result.promise;
+    };
+    editor.click("Code");
+    const prefix = 'namespace Production metric login_latency {platform in ($platform), region in ("';
+    const context = () => editor.input().props.completionContext;
+    const start = (value: string) => {
+      const source = `${prefix}${value})} select avg()`;
+      editor.edit(source);
+      return (editor.input().props.complete as CompletionSource)(new CompletionContext(EditorState.create({ doc: source }), prefix.length + value.length, true));
+    };
+    const initial = start("a");
+    const oldContext = context();
+    await Bun.sleep(0);
+    const prefixEdit = start("an");
+    expect(context()).toBe(oldContext);
+    await Bun.sleep(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.to - requests[0]!.from).toBe(3_600_000);
+    selection.platform = ["mobile"];
+    editor.redraw();
+    const newContext = context();
+    expect(newContext).not.toBe(oldContext);
+    requests[0]!.result.resolve(["android-old"]);
+    expect(await initial).toBeNull();
+    expect(await prefixEdit).toBeNull();
+
+    const beforeRangeChange = start("an");
+    await Bun.sleep(0);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.from).toBe(requests[0]!.from);
+    editor.props.range = { from: new Date(100), to: new Date(200) };
+    editor.redraw();
+    const changedRangeContext = context();
+    expect(changedRangeContext).not.toBe(newContext);
+    requests[1]!.result.resolve(["android-before-range-change"]);
+    expect(await beforeRangeChange).toBeNull();
+
+    editor.props.range = { from: new Date(100), to: new Date(200) };
+    const current = start("and");
+    expect(context()).toBe(changedRangeContext);
+    await Bun.sleep(0);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toMatchObject({ from: 100, to: 200 });
+    requests[2]!.result.resolve(["android-current"]);
+    expect((await current)?.options.map(option => option.label)).toEqual(["android-current"]);
   } finally { editor.close(); }
 });
 

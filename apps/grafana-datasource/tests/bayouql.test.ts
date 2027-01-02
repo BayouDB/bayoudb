@@ -164,6 +164,28 @@ test("numbered derived versions load their own dimensions, never borrowing curre
   expect(diagnostic(await compileBayouQL(source, { ...context, getDerivedVersions: undefined })).message).toContain("version-specific");
 });
 
+test("derived binding rejects only unavailable dependencies on the selected version", async () => {
+  const query = `${header}derived "Error rate"`;
+  const unavailable = [{ slot: 0, alias: "A", issue: "unavailable", unavailableReason: "missing source" }] as const;
+  const intact = (["deleted", "disabled", "superseded"] as const).map((issue, slot) => ({ slot, alias: String.fromCharCode(65 + slot), issue }));
+  const brokenCurrent = { ...context, getDefinitions: () => [{ ...derived, dependencyIssues: [...unavailable] }],
+    getDerivedVersions: () => [{ ...historical, dependencyIssues: intact }] };
+  for (const [suffix, expectedSpan] of [["", '"Error rate"'], [" @current", "@current"]] as const) {
+    const source = `${query}${suffix} range`;
+    const failure = diagnostic(await compileBayouQL(source, brokenCurrent));
+    expect(failure.message).toContain("Input A cannot be queried: its pinned source is unavailable (missing source)");
+    expect(source.slice(failure.span.start, failure.span.end)).toBe(expectedSpan);
+  }
+  expect((await compileBayouQL(`${query} @1 range`, brokenCurrent)).ok).toBe(true);
+  const brokenHistorical = { ...context, getDefinitions: () => [{ ...derived, dependencyIssues: intact }],
+    getDerivedVersions: () => [{ ...historical, dependencyIssues: [...unavailable] }] };
+  expect((await compileBayouQL(`${query} @current range`, brokenHistorical)).ok).toBe(true);
+  const source = `${query} @1 range`;
+  const failure = diagnostic(await compileBayouQL(source, brokenHistorical));
+  expect(failure.message).toContain("pinned source is unavailable");
+  expect(source.slice(failure.span.start, failure.span.end)).toBe("@1");
+});
+
 test("dashboard variables stay typed and never become grammar or persisted selections", async () => {
   const source = 'namespace $namespace metric $errorMetric {region in ($region, ${platform:csv}, "prefix-${platform}", $threat)} select count() by ($label) every [[interval]]';
   const target = value(await compileBayouQL(source, context));

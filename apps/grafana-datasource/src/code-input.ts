@@ -56,11 +56,7 @@ export function BayouCodeInput(props: CodeInputProps) {
         bayouLanguage, syntaxHighlighting(defaultHighlightStyle), editorTheme,
         lineNumbers(), highlightActiveLine(), lintGutter(), history(),
         EditorView.contentAttributes.of({ "aria-label": "BayouQL", spellcheck: "false", autocapitalize: "off", autocorrect: "off" }),
-        autocompletion({ override: [async context => {
-          const { complete, completionContext } = live.current;
-          const result = await complete(context);
-          return live.current.completionContext === completionContext ? result : null;
-        }], maxRenderedOptions: 24, activateOnTyping: true }),
+        autocompletion({ override: [context => live.current.complete(context)], maxRenderedOptions: 24, activateOnTyping: true }),
         keymap.of([{ key: "Mod-Enter", run: () => { live.current.onApply(); return true; } }, ...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of(update => {
           if (update.docChanged && !update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) === "bayouql.sync")) {
@@ -77,7 +73,7 @@ export function BayouCodeInput(props: CodeInputProps) {
     if (!view || props.source === view.state.doc.toString()) return;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: props.source }, userEvent: "bayouql.sync" });
   }, [props.source]);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (editor.current) closeCompletion(editor.current);
   }, [props.completionContext]);
   React.useEffect(() => {

@@ -1539,7 +1539,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(BayouQLEditor, {
     target, datasource, variables: templateOptions, templateContext: JSON.stringify([resolvedQuery, templateError]),
     catalog: { namespaces: state.namespaces, definitions: state.definitions },
-    range: editorRange,
+    range: range && { from: range.from.toDate(), to: range.to.toDate() },
     apply: (next, catalog, originKey) => session.applyCodeTarget(next, catalog, originKey, datasource),
     builder: () => h(QueryEditorForm, {
       query: target,

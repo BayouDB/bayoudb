@@ -25,7 +25,7 @@ type Props = {
   datasource: CodeAuthoringSources;
   variables: readonly { value: string; label?: string }[];
   templateContext: string;
-  range(): { from: Date; to: Date };
+  range?: { from: Date; to: Date };
   apply(next: BayouQuery, catalog: AppliedCodeCatalog, originKey: string): BayouQuery | undefined;
   builder(): unknown;
 };
@@ -112,7 +112,22 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
   const revision = React.useRef(0);
   const pending = React.useRef(false);
   const parsed = parseBayouQL(draft.source);
-  const templateContext = JSON.stringify([appliedTemplateContext, draftTemplateContext(parsed, datasource)]);
+  const draftContext = draftTemplateContext(parsed, datasource);
+  const templateContext = JSON.stringify([appliedTemplateContext, draftContext]);
+  // Without a Grafana range, keep the default window fixed for the draft so
+  // typing does not invalidate otherwise identical discovery requests.
+  const [fallbackRange] = React.useState(() => {
+    const to = new Date();
+    return { from: new Date(to.getTime() - 3_600_000), to };
+  });
+  const { from, to } = range ?? fallbackRange;
+  const completionKey = JSON.stringify([appliedTemplateContext,
+    parsed.ok ? draftContext : draftTemplateContext(parsed, datasource, draft.source), from.getTime(), to.getTime()]);
+  const generation = React.useRef({ key: completionKey, discovery });
+  if (generation.current.key !== completionKey || generation.current.discovery !== discovery) {
+    generation.current = { key: completionKey, discovery };
+  }
+  const completionContext = generation.current;
   React.useLayoutEffect(() => () => { ++revision.current; }, []);
   React.useLayoutEffect(() => {
     if (pending.current) cancelAction();
@@ -180,7 +195,7 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
     const from = Math.min(span.start, draft.source.length);
     return { from, to: Math.min(Math.max(from, span.end), draft.source.length), severity: "error", message };
   });
-  const complete = bayouQLCompletion({ ...discovery, variables, priorCatalog: draft.priorCatalog,
+  const suggest = bayouQLCompletion({ ...discovery, variables, priorCatalog: draft.priorCatalog,
     acceptCatalogName: (namespace, definition) => {
       cancelAction();
       setDraft(current => {
@@ -191,10 +206,14 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
       });
     },
     resolveTemplate: value => datasource.resolveTemplate?.(value) ?? value,
-    labelValues: (target, label, valueType) => { const { from, to } = range(); return discovery.labelValues(target, label, valueType, from, to); },
+    labelValues: (target, label, valueType) => discovery.labelValues(target, label, valueType, from, to),
   });
   return h("div", { style: layout },
-    h(BayouCodeInput, { source: draft.source, diagnostics, complete, completionContext: discovery, onApply: () => { void act("apply"); },
+    h(BayouCodeInput, { source: draft.source, diagnostics, completionContext,
+      complete: async context => {
+        const result = await suggest(context);
+        return generation.current === completionContext ? result : null;
+      }, onApply: () => { void act("apply"); },
       onEdit: source => {
         cancelAction();
         setDraft(current => current?.editorGeneration === draft.editorGeneration && !current.conflict ? { ...current, source } : current);

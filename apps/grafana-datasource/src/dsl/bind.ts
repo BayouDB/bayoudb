@@ -195,6 +195,8 @@ async function bind(ast: BayouQLAst, context: BayouQLBindingContext): Promise<Sc
       scoped = scope(catalogTarget, context, ast.span);
       checkSelection(scoped.namespaceId, namespace.id, ast.namespace);
       checkSelection(scoped.definitionId, selected.definitionId, body.selector);
+      const unavailable = version.dependencyIssues.find(issue => issue.issue === "unavailable");
+      if (unavailable) fail(`Input ${unavailable.alias} cannot be queried: its pinned source is unavailable${unavailable.unavailableReason ? ` (${unavailable.unavailableReason})` : ""}`, body.version.span);
       checkLabels(new Set(version.dimensions.map(item => item.name)), scoped.groupBy ?? [], scoped.filters ?? [], body.groupBy, body.filters, context);
       const request = checked(body.ranking?.span ?? ast.span, () => parseQueryRequest(buildDerivedApiRequest(scoped, from, to, false, 1000)));
       const granularities = [version.minimumGranularitySeconds];
