@@ -1,5 +1,6 @@
 import { parseBayouQL, type BayouQLCatalog, type BayouQLDiagnostic, type BayouQLResult } from "./dsl";
 import { bindScopedBayouQL } from "./dsl/bind";
+import { hasTemplate } from "./templating";
 import { codeDraftTargetKey, type AppliedCodeCatalog, type EditorSessionSources } from "./session";
 import type { BayouDerivedVersionMetadata, BayouQuery } from "./types";
 
@@ -29,10 +30,60 @@ export function draftDiscovery(datasource: CodeAuthoringSources) {
     const [namespaceId, definitionId] = ids.split("/") as [string, string];
     return datasource.getDerivedVersions(namespaceId, definitionId);
   });
+  let latestValues: { key: string; pending: Promise<string[]> } | undefined;
   return {
     namespaces: () => namespaces(undefined), definitions,
     derivedVersions: (namespaceId: string, definitionId: string) => versions(`${namespaceId}/${definitionId}`),
+    labelValues(target: BayouQuery, label: string, valueType: "numeric" | "string", from: Date, to: Date) {
+      const { namespaceId, sourceKind, definitionId, version, filters, offsetSeconds } = datasource.applyTemplateVariables(target);
+      const resolvedLabel = datasource.resolveTemplate?.(label) ?? label;
+      const key = JSON.stringify([namespaceId, sourceKind, definitionId, version, filters, offsetSeconds, resolvedLabel, valueType, from.getTime(), to.getTime()]);
+      if (latestValues?.key === key) return latestValues.pending;
+      // Pass authored values through: the datasource interpolates exactly once.
+      const pending = datasource.getLabelValues(target, label, valueType, from, to);
+      latestValues = { key, pending };
+      void pending.catch(() => { if (latestValues?.pending === pending) latestValues = undefined; });
+      return pending;
+    },
   };
+}
+
+/** Undo can revisit any readable text from this draft's lifetime. */
+export function rememberCatalogIdentities(prior: BayouQLCatalog, next: BayouQLCatalog): BayouQLCatalog {
+  const namespaces = new Set(prior.namespaces.map(item => item.name));
+  const definitionKey = (item: BayouQLCatalog["definitions"][number]) => JSON.stringify([item.namespaceId.toLowerCase(), item.kind, item.name]);
+  const definitions = new Set(prior.definitions.map(definitionKey));
+  const addedNamespaces = next.namespaces.filter(item => !namespaces.has(item.name));
+  const addedDefinitions = next.definitions.filter(item => !definitions.has(definitionKey(item)));
+  return addedNamespaces.length || addedDefinitions.length ? {
+    namespaces: [...prior.namespaces, ...addedNamespaces], definitions: [...prior.definitions, ...addedDefinitions],
+  } : prior;
+}
+
+export function draftTemplateContext(parsed: ReturnType<typeof parseBayouQL>, datasource: CodeAuthoringSources): string {
+  if (!parsed.ok) return "";
+  const references = new Set<string>();
+  const collect = (value: unknown) => {
+    if (typeof value === "string") {
+      for (const [reference] of value.matchAll(/\$\w+|\$\{[^}]+\}|\[\[[^\]]+\]\]/g)) references.add(reference);
+    } else if (value !== null && typeof value === "object") Object.values(value).forEach(collect);
+  };
+  collect(parsed.value);
+  // Probe list interpolation so multi-value changes (and recoveries from
+  // unresolved variables) are visible even before the draft is applied.
+  const resolved = [...references].map(value => {
+    try {
+      return datasource.applyTemplateVariables({ refId: "", filters: [{ label: "context", op: "in", values: [value] }] }).filters?.[0]?.values;
+    } catch (cause) { return cause instanceof Error ? cause.message : "Variable interpolation failed"; }
+  });
+  const legend = parsed.value.legend?.value;
+  if (legend && hasTemplate(legend)) {
+    // Legend interpolation uses Grafana's display text instead of its values.
+    try {
+      resolved.push(datasource.applyTemplateVariables({ refId: "", sourceKind: "inline_equation", equation: { expression: "1", inputs: [], name: legend } }).equation?.name);
+    } catch (cause) { resolved.push(cause instanceof Error ? cause.message : "Variable interpolation failed"); }
+  }
+  return JSON.stringify(resolved);
 }
 
 export async function prepareBayouQL(
