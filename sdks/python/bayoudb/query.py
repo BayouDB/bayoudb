@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Callable, Generator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -541,6 +541,61 @@ class QueryHeader:
 class QueryResult:
     header: QueryHeader
     series: list[Series]
+    name: str = field(default="", compare=False)
+
+    _groups: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    _percentile: float | None = field(default=None, compare=False, repr=False)
+    _ascending: bool | None = field(default=None, compare=False, repr=False)
+    _estimates: bool = field(default=False, compare=False, repr=False)
+
+    @classmethod
+    def _from_query(cls, header, series, query):
+        aggregation = query.aggregation
+        ranking = query.ranking
+        ascending = ranking.direction == p.Ranking.BOTTOM if ranking else None
+        groups = query.inputs[0].groups if query.inputs else query.groups
+        percentile = (
+            ranking.percentile if ranking and ranking.HasField("percentile") else None
+        )
+        return cls(
+            QueryHeader.from_wire(header),
+            series,
+            query.name,
+            _groups=groups,
+            _percentile=percentile,
+            _ascending=ascending,
+            _estimates=aggregation is not None and aggregation.HasField("top_values"),
+        )
+
+    def with_unit(self, unit: str | None) -> Self:
+        """Supply a fallback display unit when the server did not specify one."""
+        if self.header.unit or not unit:
+            return self
+        return replace(self, header=replace(self.header, unit=unit))
+
+    def to_dataframe(self):
+        """One pandas row per point, with UTC timestamps and label_* columns."""
+        from .visualization import dataframe
+
+        return dataframe(self)
+
+    def plot(self):
+        """Return a customizable Altair time-series chart."""
+        from .visualization import plot
+
+        return plot(self, self.to_dataframe())
+
+    def table(self):
+        """Return a searchable marimo table."""
+        from .visualization import table
+
+        return table(self.to_dataframe())
+
+    def _display_(self):
+        """Marimo's rich display protocol."""
+        from .visualization import display
+
+        return display(self)
 
 
 class QueryError(Exception):
@@ -825,7 +880,7 @@ class QueryClient(_Base):
     def execute(self, query: Query) -> QueryResult:
         reader = _Reader()
         series = [s for s in self._stream(query, reader)]
-        return QueryResult(QueryHeader.from_wire(reader.header), series)
+        return QueryResult._from_query(reader.header, series, query)
 
 
 class AsyncQueryClient(_Base):
@@ -915,4 +970,4 @@ class AsyncQueryClient(_Base):
     async def execute(self, query: Query) -> QueryResult:
         reader = _Reader()
         series = [s async for s in self._stream(query, reader)]
-        return QueryResult(QueryHeader.from_wire(reader.header), series)
+        return QueryResult._from_query(reader.header, series, query)

@@ -128,6 +128,12 @@ on the same trusted LAN; do not replace the host with `localhost`.
 | Ingest engine | 8080 | Printed `/ingest` URL and `BAYOU_INGEST_KEY`; for local SDKs, use the printed gRPC address as `BAYOU_INGEST_ENDPOINT` and disable TLS |
 | MCP resource | 3100 | Printed `/api/mcp` URL |
 
+To explore the Query API in Python, leave the demo running and use
+`just demo-notebook` in a second terminal on the same machine. Open the local
+marimo URL it prints. The [interactive notebook](docs/demo.md#python-query-notebook)
+uses the demo's read-only key and the Python gRPC SDK. Only this optional
+command requires [uv](https://docs.astral.sh/uv/).
+
 The demo-only MCP surface enables Dynamic Client Registration so a generic MCP
 client can register and begin the administrator consent flow without a
 preconfigured client ID. All advertised issuer, resource, JWKS, redirect, and

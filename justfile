@@ -324,6 +324,9 @@ demo *args: check-tools
         if [ ${#pids[@]} -eq 0 ]; then return 0; fi
         echo ""
         echo "==> Stopping the control plane, engine, and traffic generator"
+        if [[ -n "${query_pid:-}" && -f .demo/query-session ]] && grep -q "^$query_pid " .demo/query-session; then
+            rm -f .demo/query-session
+        fi
         for pid in "${pids[@]:-}"; do [ -n "$pid" ] && kill_tree "$pid"; done
         wait 2>/dev/null || true
         echo "    Containers are still running. 'just demo-down' stops them."
@@ -409,7 +412,8 @@ demo *args: check-tools
 
     echo "==> Starting the control plane ($web_command) and the engine ($engine_build build; first engine build can take a few minutes)"
     (cd {{web_dir}} && bun run query:grpc) >.demo/logs/query-grpc.log 2>&1 &
-    pids+=($!)
+    query_pid=$!
+    pids+=("$query_pid")
     (cd {{web_dir}} && bun run "$web_command" --port "$control_port" --hostname 0.0.0.0) >.demo/logs/web.log 2>&1 &
     pids+=($!)
     cargo run "${engine_cargo_args[@]:0}" -p bayou-engine >.demo/logs/engine.log 2>&1 &
@@ -456,6 +460,8 @@ demo *args: check-tools
     echo "  gRPC query      127.0.0.1:${query_port}  (BAYOU_QUERY_ENDPOINT, disable TLS)"
     if query_key="$(node scripts/demo.mjs query-key)"; then
         echo "  BAYOU_QUERY_KEY    ${query_key}  (read-only, default tenant)"
+        echo "$query_pid $query_port" >.demo/query-session
+        echo "  Python notebook    just demo-notebook  (new terminal, requires uv)"
     fi
     echo "  gRPC ingest     ${grpc_addr}  (BAYOU_INGEST_ENDPOINT; local only, disable TLS in the SDK)"
     echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
@@ -484,6 +490,43 @@ demo *args: check-tools
     echo "  Logs: .demo/logs/{web,engine,traffic,https}.log      Ctrl-C stops the host processes."
     echo ""
     wait
+
+# Open an editable marimo playground against the running demo's query listener.
+demo-notebook action="edit":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! -r .demo/query-session ]] || ! read -r pid port <.demo/query-session || \
+       ! [[ "$pid" =~ ^[1-9][0-9]*$ && "$port" =~ ^[1-9][0-9]{0,4}$ ]] || \
+       (( port > 65535 )) || ! kill -0 "$pid" 2>/dev/null; then
+        echo "Start 'just demo' in this checkout and wait for the connection details first." >&2
+        exit 1
+    fi
+    command -v uv >/dev/null || { echo "Install uv to run the notebook (https://docs.astral.sh/uv/)." >&2; exit 1; }
+    : "${BAYOU_DEMO_QUERY_KEY:?Missing demo query key. Restart 'just demo'.}"
+    umask 077
+    mkdir -p .demo/notebooks
+    case {{quote(action)}} in
+        edit)
+            if [[ ! -e .demo/notebooks/starfall.py ]]; then
+                cp notebooks/starfall.py .demo/notebooks/starfall.py
+            fi
+            cmd=(marimo edit --config runtime.auto_instantiate=true --no-sandbox --host 127.0.0.1 --token --headless starfall.py)
+            ;;
+        check) cmd=(python ../../notebooks/check_starfall.py) ;;
+        *) echo "Usage: just demo-notebook [edit|check]" >&2; exit 1 ;;
+    esac
+    # just loads .env for the stack. Keep unrelated credentials out of the editor.
+    while read -r name; do
+        case "$name" in
+            BAYOU_*|POSTGRES_*|CLICKHOUSE_*|DATABASE_URL|GRAFANA_*) export -n "$name" ;;
+        esac
+    done < <(compgen -e)
+    export BAYOU_QUERY_KEY="$BAYOU_DEMO_QUERY_KEY" BAYOU_QUERY_ENDPOINT="127.0.0.1:$port"
+    export no_grpc_proxy=127.0.0.1
+    cd .demo/notebooks
+    exec uv run --isolated --no-project --no-env-file --python 3.13 \
+        --with-requirements ../../notebooks/requirements.txt --with-editable ../../sdks/python \
+        "${cmd[@]}"
 
 # Verify HTTPS OAuth/MCP through Caddy with a temporary CA and isolated database.
 test-demo-https:

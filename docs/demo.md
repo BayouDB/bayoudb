@@ -63,6 +63,41 @@ The engine allows 192 concurrent metric-write calls by default. Set
 prints the effective `write_concurrency`. Compare throughput and latency as well
 as CPU and memory; a higher limit is not necessarily faster.
 
+## Python query notebook
+
+Start `just demo` and wait for the connection details. On the same machine,
+open a second terminal in this checkout and run the notebook command.
+
+```sh
+just demo-notebook
+```
+
+Open the tokenized URL printed by marimo. The first run uses
+[uv](https://docs.astral.sh/uv/) to install Python 3.13 if needed, the local
+Python SDK and notebook dependencies in an isolated environment. The notebook
+uses the running demo's loopback gRPC port and read-only default tenant key.
+It also works with `--saas` for the default tenant. The standalone Docker
+trial does not expose this listener.
+
+1. Compare **Matchmaking p95** on mobile and PC. Switch to **Server error rate**
+   to investigate the same recurring incident. **Refresh data** moves the window
+   forward. Chart points are available to inspect or download below the plot.
+2. Expand the live catalog. Edit the chart query and press **Shift+Enter**.
+   Leave `client.execute(query)` as the last expression in a new cell to
+   render a result. For example, inside `with connect() as client:` assign
+   `data = client.execute(query)`, then display `data` outside the block.
+   Try `data.table()`, `data.plot()` or `data.to_dataframe()` for more control.
+3. Change the ranking query from the five slowest segments to the slowest one.
+   The whole-window percentile merges distributions across the window.
+
+The editor executes Python on your machine. Keep its URL private and only run
+trusted code. The launcher copies [the example](../notebooks/starfall.py) to
+`.demo/notebooks/starfall.py` on first use and preserves your edits. To start
+fresh, stop the editor and rename your copy before relaunching. Keep keys out
+of cells and saved outputs. If the demo restarts, stop the notebook with Ctrl-C
+and rerun `just demo-notebook` to pick up the new port. A fresh `--no-events`
+demo has definitions but no points to plot.
+
 ## Connecting Pi over HTTPS
 
 Pi 1.0.2 permits HTTP token exchange only on loopback. To use the LAN address,

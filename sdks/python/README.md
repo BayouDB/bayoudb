@@ -147,3 +147,26 @@ Discover catalogs with `list_definitions(namespace_id)` and
 `equation`, `trend`, `correlation`, `slo` and `set` require numbered versions.
 The first equation input drives grouping. Pass `order=(requests, errors)`
 to override expression traversal order.
+
+### Notebook views
+
+Install `bayoudb[notebook]` for marimo, Altair and pandas. In marimo, leave
+the result as the final expression of a cell.
+
+```python
+from datetime import timedelta
+
+query = ns.metric("queue_seconds").percentiles(.99).group_by("region")
+client.execute(query.during(last(hours=1)).bucket(timedelta(seconds=30)))
+```
+
+Time series show a chart with hover details. Small results include a
+downloadable table. For larger results open it explicitly with `result.table()`.
+Use `result.with_unit("Seconds")` to supply a missing display unit. Whole
+windows show a table or a stat for a single ungrouped value. Empty results
+show a hint. To customize the view, save the result as `result` and use
+`result.plot()` for an Altair chart, `result.table()` for a marimo table or
+`result.to_dataframe()` for pandas. Each point has a UTC `time`, `value`,
+`measurement`, `version`, a unique series name in `series`, a `segment` for
+gaps, and one `label_*` column per dimension. Estimates include `error` and
+`total`. These views use the materialized result without another network call.

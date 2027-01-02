@@ -93,6 +93,12 @@ It checks stored results across all runs and writes elapsed times, event counts
 and Node peak RSS to `target/benchmark-results/demo-backfill/sweep.json`.
 Allow several GiB of free memory for the producer, engine and database.
 
+With a populated `just demo` running and uv installed, run
+`just demo-notebook check` in a second terminal. This executes the checked-in
+marimo example against the live Python gRPC SDK, including all four chart
+choices, the ranked query and an empty window. It leaves the editable notebook
+copy untouched.
+
 For the provisioned demo dashboards, run `just build-demo-sdk`, then run from `apps/web`:
 `bun --env-file ../../.env ../grafana-datasource/scripts/game-demo-live.mjs`.
 This uses isolated storage and temporary Grafana dashboards, seeds one hour
@@ -1041,7 +1047,7 @@ Use Python 3.10+, Node.js 22+, OpenSSL 3, the pinned Bun version and a running l
 ```sh
 python -m venv sdks/python/.venv
 . sdks/python/.venv/bin/activate
-python -m pip install './sdks/python[dev]'
+python -m pip install './sdks/python[dev,notebook]' -c notebooks/requirements.txt
 (cd sdks/typescript && bun install --frozen-lockfile)
 cargo test --locked -p bayou-engine --test grpc -- --include-ignored
 cargo build --locked --example sdk_fixture
