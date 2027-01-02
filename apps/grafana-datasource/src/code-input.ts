@@ -1,5 +1,5 @@
 import React from "react";
-import { autocompletion, closeCompletion, type CompletionSource } from "@codemirror/autocomplete";
+import { autocompletion, type CompletionSource } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { defaultHighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
@@ -85,7 +85,9 @@ export function BayouCodeInput(props: CodeInputProps) {
     previousSource.current = props.source;
     // CodeMirror already updates completion after typing. The React echo can
     // change the draft's variable context without invalidating that new prefix.
-    if (view && !localEdit) closeCompletion(view);
+    // A selection transaction resets CodeMirror's outstanding queries without
+    // moving the cursor. Closing the tooltip alone leaves the source busy.
+    if (view && !localEdit) view.dispatch({ selection: view.state.selection });
   }, [props.source, props.completionContext]);
   React.useEffect(() => {
     const view = editor.current;

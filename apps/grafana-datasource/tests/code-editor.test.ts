@@ -29,7 +29,7 @@ function harness() {
     getNamespaces: async () => { discovery.push("namespaces"); return [ns]; },
     getQueryDefinitions: async (namespaceId: string) => { discovery.push(namespaceId); return catalog; },
     getDerivedVersions: async () => history,
-    getLabelValues: async (target: BayouQuery, label: string, valueType: "numeric" | "string") => {
+    getLabelValues: async (target: BayouQuery, label: string, valueType: "numeric" | "string", _from?: Date) => {
       values.push({ target, label, valueType });
       return ['a, v"', "android", "host-$region", "${missing}"];
     },
@@ -131,6 +131,16 @@ test("bayouQLCompletion uses historical derived dimensions, not the current defi
 });
 
 
+test("bayouQLCompletion uses the selected derived version's analysis time mode for label discovery", async () => {
+  const { at, values, datasource } = completions();
+  datasource.getDerivedVersions = async () => history.map(version => ({ ...version, analysis: { timeMode: "series", notices: [] } }));
+  const prefix = 'namespace Production derived "Saved share" ';
+  expect((await at(`${prefix}@1 {"historical grouping" in (`))?.options.map(option => option.label)).toContain("android");
+  expect(values[0]?.target).toMatchObject({ version: { mode: "number", number: 1 }, discoveryTimeMode: "series" });
+  expect((await at(`${prefix}@current {current in (`))?.options.map(option => option.label)).toContain("android");
+  expect(values[1]?.target).not.toHaveProperty("discoveryTimeMode");
+});
+
 test("prepareBayouQL refuses a derived selector that changes during historical metadata discovery", async () => {
   const { datasource } = harness();
   const replacement = { ...derived, definitionId: newId, name: "Another equation" };
@@ -200,6 +210,25 @@ test("bayouQLCompletion repairs an unfinished quoted filter value without consum
   }
 });
 
+test("bayouQLCompletion preserves next quoted values even when select is unfinished or metadata fails", async () => {
+  for (const label of ["second", ")second", ",second"]) {
+    const { at, datasource } = completions();
+    const prefix = 'namespace Production metric "User latency" {region in ("';
+    const suffix = `, "${label}")} select`;
+    const result = await at(`${prefix}a${suffix}`, prefix.length + 1);
+    expect(result?.options.map(option => option.label)).toContain("android");
+    expect(result?.to).toBe(prefix.length + 1);
+    const validValue = `, with comma"${suffix}`;
+    expect((await at(`${prefix}a${validValue}`, prefix.length + 1))?.to).toBe(prefix.length + 1 + ', with comma"'.length);
+    datasource.getNamespaces = async () => { throw new Error("Discovery failed"); };
+    const fresh = bayouQLCompletion({ ...draftDiscovery(datasource), labelValues: datasource.getLabelValues,
+      resolveTemplate: datasource.resolveTemplate, variables: [{ value: "$area" }] });
+    const resultWithoutMetadata = await fresh(new CompletionContext(EditorState.create({ doc: `${prefix}a${suffix}` }), prefix.length + 1, true));
+    expect(resultWithoutMetadata?.options.map(option => option.label)).toEqual(["$area"]);
+    expect(resultWithoutMetadata?.to).toBe(prefix.length + 1);
+  }
+});
+
 test("bayouQLCompletion falls back to a safe range if discovery fails after recovering a quoted value", async () => {
   const { at, datasource } = completions();
   datasource.getLabelValues = async () => { throw new Error("Discovery failed"); };
@@ -244,6 +273,27 @@ test("rememberCatalogIdentities preserves the original selectors when undo revis
     labelValues: datasource.getLabelValues, resolveTemplate: datasource.resolveTemplate, variables: [] })(
     new CompletionContext(EditorState.create({ doc: source }), source.length, true));
   expect(completion?.options).toContainEqual(expect.objectContaining({ label: metric.name, apply: `id("${newId}")` }));
+});
+
+test("bayouQLCompletion indexes prior identities once per snapshot without merging namespaces or kinds", async () => {
+  const { datasource } = harness();
+  const unchanged = { ...metric, name: "Unchanged" };
+  const reused = { ...metric, name: "Reused", definitionId: newId };
+  const ambiguous = { ...metric, name: "Ambiguous" };
+  const shared = { ...metric, name: "Shared" };
+  datasource.getQueryDefinitions = async () => [unchanged, reused, ambiguous, { ...ambiguous, definitionId: newId }, shared];
+  let reads = 0;
+  const baseline = Array.from({ length: 300 }, (_, i) => ({ ...metric, get name() { reads++; return `Historic ${i}`; } }));
+  const priorCatalog = { namespaces: [ns], definitions: [...baseline, unchanged, { ...reused, definitionId: id }, reused,
+    { ...shared, namespaceId: newId, definitionId: newId }, { ...derived, name: shared.name, definitionId: newId }] };
+  const discovery = draftDiscovery(datasource);
+  const source = 'namespace Production metric ';
+  for (let repeat = 0; repeat < 2; repeat++) {
+    const result = await bayouQLCompletion({ ...discovery, priorCatalog, labelValues: datasource.getLabelValues,
+      resolveTemplate: datasource.resolveTemplate, variables: [] })(new CompletionContext(EditorState.create({ doc: source }), source.length, true));
+    expect(result?.options.map(({ apply }) => apply)).toEqual(['"Unchanged"', `id("${newId}")`, `id("${id}")`, `id("${newId}")`, '"Shared"']);
+  }
+  expect(reads).toBe(baseline.length);
 });
 
 test("bayouQLCompletion shares label discovery across prefixes but invalidates on resolved discovery context changes", async () => {
@@ -370,6 +420,25 @@ test("draftTemplateContext detects draft-only variables recovering and changing 
   expect(context()).not.toBe(first);
 });
 
+test("draftTemplateContext invalidates escaped variables in recovered predicates after an unfinished value", async () => {
+  const { at, datasource, values } = completions();
+  const variables = { platform: ["desktop"] };
+  const templating = new BayouTemplating(templateService(variables));
+  datasource.applyTemplateVariables = target => templating.query(target);
+  const before = 'namespace Production metric "User latency" {region in ("a';
+  const source = `${before}), platform in ("\\u0024platform")} select avg()`;
+  const parsed = parseBayouQL(source);
+  expect(parsed.ok).toBe(false);
+  const context = () => draftTemplateContext(parsed, datasource, source);
+  const original = context();
+  await at(source, before.length);
+  expect(values[0]?.target.filters).toEqual([{ label: "platform", op: "in", values: ["$platform"] }]);
+  variables.platform = ["console"];
+  expect(context()).not.toBe(original);
+  await at(source, before.length);
+  expect(values).toHaveLength(2);
+});
+
 const codeMirrorEditorTest = "BayouQLEditor refreshes typed completion, rejects stale results, and keeps lint on identical picks";
 test(codeMirrorEditorTest, async () => {
   const { BAYOUQL_CLIENT_TEST } = process.env;
@@ -433,14 +502,21 @@ test(codeMirrorEditorTest, async () => {
 
     const started = Promise.withResolvers<void>();
     const pending = Promise.withResolvers<string[]>();
-    datasource.getLabelValues = () => { started.resolve(); return pending.promise; };
+    datasource.getLabelValues = (_target, _label, _valueType, from?: Date) => {
+      if (from?.getTime() === 100) return Promise.resolve(["current option"]);
+      started.resolve();
+      return pending.promise;
+    };
     setSource(`${beforeValue})} select avg()`, beforeValue.length);
     act(() => { startCompletion(view); });
     await started.promise;
     screen.rerender(element({ from: new Date(100), to: new Date(200) }));
-    await act(async () => { pending.resolve(["stale option"]); await Bun.sleep(100); });
     expect(completionStatus(view.state)).toBeNull();
-    expect(labels()).toEqual([]);
+    fireEvent.keyDown(view.contentDOM, { key: " ", code: "Space", ctrlKey: true });
+    await waitFor(() => expect(labels()).toContain("current option"));
+    await act(async () => { pending.resolve(["stale option"]); await Bun.sleep(100); });
+    expect(labels()).toContain("current option");
+    expect(labels()).not.toContain("stale option");
   } finally {
     screen.unmount();
   }

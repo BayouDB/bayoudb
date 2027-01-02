@@ -1,3 +1,5 @@
+import { definitionIdentityKey, recoveredQuotedValues } from "./code-completion";
+import type { LabelDiscoveryTarget } from "./datasource";
 import { parseBayouQL, type BayouQLCatalog, type BayouQLDiagnostic, type BayouQLResult } from "./dsl";
 import { bindScopedBayouQL } from "./dsl/bind";
 import { hasTemplate } from "./templating";
@@ -34,10 +36,10 @@ export function draftDiscovery(datasource: CodeAuthoringSources) {
   return {
     namespaces: () => namespaces(undefined), definitions,
     derivedVersions: (namespaceId: string, definitionId: string) => versions(`${namespaceId}/${definitionId}`),
-    labelValues(target: BayouQuery, label: string, valueType: "numeric" | "string", from: Date, to: Date) {
+    labelValues(target: LabelDiscoveryTarget, label: string, valueType: "numeric" | "string", from: Date, to: Date) {
       const { namespaceId, sourceKind, definitionId, version, filters, offsetSeconds } = datasource.applyTemplateVariables(target);
       const resolvedLabel = datasource.resolveTemplate?.(label) ?? label;
-      const key = JSON.stringify([namespaceId, sourceKind, definitionId, version, filters, offsetSeconds, resolvedLabel, valueType, from.getTime(), to.getTime()]);
+      const key = JSON.stringify([namespaceId, sourceKind, definitionId, version, filters, offsetSeconds, target.discoveryTimeMode, resolvedLabel, valueType, from.getTime(), to.getTime()]);
       if (latestValues?.key === key) return latestValues.pending;
       // Pass authored values through: the datasource interpolates exactly once.
       const pending = datasource.getLabelValues(target, label, valueType, from, to);
@@ -51,10 +53,9 @@ export function draftDiscovery(datasource: CodeAuthoringSources) {
 /** Undo can revisit any readable text from this draft's lifetime. */
 export function rememberCatalogIdentities(prior: BayouQLCatalog, next: BayouQLCatalog): BayouQLCatalog {
   const namespaces = new Set(prior.namespaces.map(item => item.name));
-  const definitionKey = (item: BayouQLCatalog["definitions"][number]) => JSON.stringify([item.namespaceId.toLowerCase(), item.kind, item.name]);
-  const definitions = new Set(prior.definitions.map(definitionKey));
+  const definitions = new Set(prior.definitions.map(definitionIdentityKey));
   const addedNamespaces = next.namespaces.filter(item => !namespaces.has(item.name));
-  const addedDefinitions = next.definitions.filter(item => !definitions.has(definitionKey(item)));
+  const addedDefinitions = next.definitions.filter(item => !definitions.has(definitionIdentityKey(item)));
   return addedNamespaces.length || addedDefinitions.length ? {
     namespaces: [...prior.namespaces, ...addedNamespaces], definitions: [...prior.definitions, ...addedDefinitions],
   } : prior;
@@ -70,12 +71,10 @@ export function draftTemplateContext(parsed: ReturnType<typeof parseBayouQL>, da
   };
   if (parsed.ok) collect(parsed.value);
   else if (incompleteSource !== undefined) {
-    // Completion can discover from incomplete text even though lint and Apply
-    // require a valid AST. Include references in intact JSON strings as well.
+    // Use the completion lexer's quote recovery so a partially authored value
+    // cannot hide an escaped reference in a later predicate.
     collect(incompleteSource);
-    for (const [quoted] of incompleteSource.matchAll(/"(?:[^"\\\n]|\\[^\n])*"/g)) {
-      try { collect(JSON.parse(quoted)); } catch { /* Not an intact JSON string. */ }
-    }
+    recoveredQuotedValues(incompleteSource).forEach(collect);
   }
   // Probe list interpolation so multi-value changes (and recoveries from
   // unresolved variables) are visible even before the draft is applied.

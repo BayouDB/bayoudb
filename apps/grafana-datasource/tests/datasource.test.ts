@@ -6,6 +6,7 @@ import { parseQueryRequest } from "../../web/lib/query/contract";
 import { parseChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
 import { parseAnalysisRequest, type AnalysisResponse } from "../../web/lib/query/analysis-contract";
 import type { QueryResponse, Measurement } from "../../web/lib/query/types";
+import type { LabelDiscoveryTarget } from "../src/datasource";
 import { templateService } from "./template-service";
 import type { BayouQuery } from "../src/types";
 
@@ -870,6 +871,32 @@ test("variable metadata maps readable namespaces, selected kinds and current-ver
       ["GET", null], ["GET", namespaceId], ["GET", namespaceId], ["GET", namespaceId],
     ]);
   });
+});
+
+test("getLabelValues discovers a saved trend in unsampled series mode and deduplicates its labels", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const requests: Recorded[] = [];
+  const datasource = new BayouDataSource({ uid: "ds", jsonData: {} }, {
+    datasourceRequest: async <T>(request: Recorded) => {
+      requests.push(request);
+      const query = parseQueryRequest(request.data);
+      if (query.timeMode !== "series") throw new Error("Trend line requires series");
+      return { data: envelope(["us", "eu", "us"].map(region => ({
+        sourceVersionId: "version", version: 1, measurement: { kind: "derived" }, labels: { region }, points: [],
+      })), "derived_metric") as T };
+    },
+  });
+  const target: LabelDiscoveryTarget = { refId: "D", namespaceId: PLATFORM, sourceKind: "derived_metric", definitionId: TEAM_A,
+    version: { mode: "number", number: 1 }, timeMode: "range", discoveryTimeMode: "series", bucketSeconds: "$unknown",
+    groupBy: ["$unknown"], sampling: "auto", ranking: { direction: "top", limit: 1, by: "range" },
+    filters: [{ label: "region", op: "in", values: ["$unknown"] }, { label: "platform", op: "in", values: ["desktop"] }] };
+  expect(await datasource.getLabelValues(target, "region", "numeric", from, to)).toEqual(["eu", "us"]);
+  const body = requests[0]?.data;
+  expect(body).toMatchObject({ source: { kind: "derived_metric", version: { mode: "number", number: 1 } }, groupBy: ["region"],
+    filters: [{ label: "platform", op: "in", values: ["desktop"] }] });
+  expect(body).not.toHaveProperty("ranking");
+  expect(body).not.toHaveProperty("downsample");
+  expect(body).not.toHaveProperty("bucketSeconds");
 });
 
 test("gRPC panels and label variables use the authenticated resource and keep HTTP metadata", async () => {

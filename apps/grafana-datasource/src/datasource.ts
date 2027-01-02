@@ -27,6 +27,7 @@ import type {
   BayouNamespaceSummary,
   BayouOptions,
   BayouQuery,
+  BayouTimeMode,
   BayouVariableQuery,
 } from "./types";
 
@@ -37,6 +38,9 @@ export type BayouVariableOptions = {
   scopedVars?: ScopedVars;
   range?: { from: { toDate(): Date }; to: { toDate(): Date } };
 };
+
+/** Discovery time mode comes from the selected definition version, not the chart. */
+export type LabelDiscoveryTarget = BayouQuery & { discoveryTimeMode?: BayouTimeMode };
 
 /** Grafana renders `error` beside whatever frames the batch did produce. */
 export type BayouQueryResult = { data: GrafanaFrame[]; error?: { message: string } };
@@ -131,7 +135,8 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     if (!labels.some(({ name }) => name === label)) throw new Error(`Variable query label ${label} is not declared by the selected definition`);
     if (!options.range) throw new Error("Label-value variables require a dashboard time range");
     const values = await this.fetchLabelValues({ refId: query.refId, namespaceId, definitionId, sourceKind: definition.kind,
-      version: { mode: "current" }, filters: template.filters(query.filters) }, label, metadata?.valueType ?? "numeric",
+      version: { mode: "current" }, filters: template.filters(query.filters),
+      discoveryTimeMode: definition.kind === "derived_metric" ? definition.analysis?.timeMode : undefined }, label, metadata?.valueType ?? "numeric",
       options.range.from.toDate(), options.range.to.toDate());
     return values.map((value) => ({ text: value, value }));
   }
@@ -218,7 +223,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
   }
 
   async getLabelValues(
-    target: BayouQuery,
+    target: LabelDiscoveryTarget,
     label: string,
     valueType: "numeric" | "string",
     from: Date,
@@ -231,12 +236,14 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     // retain all explicitly authored predicates in fetchLabelValues.
     const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined, aggregations: undefined, groupBy: undefined,
       filters: (target.filters ?? []).filter((filter) => this.resolveTemplate(filter.label, scopedVars) !== label) };
-    return this.fetchLabelValues(this.applyTemplateVariables(narrowed, scopedVars), label, valueType, from, to);
+    return this.fetchLabelValues({ ...this.applyTemplateVariables(narrowed, scopedVars), discoveryTimeMode: target.discoveryTimeMode }, label, valueType, from, to);
   }
 
-  private async fetchLabelValues(target: BayouQuery, label: string, valueType: "numeric" | "string", from: Date, to: Date): Promise<string[]> {
-    // One range result per label value, independent of epoch bucket alignment.
-    const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined };
+  private async fetchLabelValues(target: LabelDiscoveryTarget, label: string, valueType: "numeric" | "string", from: Date, to: Date): Promise<string[]> {
+    // Prefer one range result per label value, except when the saved analysis
+    // requires bucketed inputs. Neither chart ranking nor sampling belongs here.
+    const timeMode = isDerivedTarget(target) ? target.discoveryTimeMode ?? "range" : "range";
+    const narrowed: BayouQuery = { ...target, timeMode, bucketSeconds: undefined, ranking: undefined, sampling: "off" };
     const response = await this.post<BayouApiResponse>(
       // A derived target carries no caller aggregation, so its value discovery
       // is the derived query itself grouped by the one dimension.
