@@ -17,7 +17,7 @@ import { canonicalSelectorId, hasTemplate } from "./templating";
 import { bucketSeconds, MAX_ROLLUP_SECONDS } from "./interval";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
-import type { EditorSessionState, ExplorerState } from "./session";
+import type { DerivedLabelDiscovery, EditorSessionState, ExplorerState } from "./session";
 import { codeDraftTargetKey, EditorSession, INITIAL_SESSION_STATE, labelDiscoveryKey } from "./session";
 import type {
   BayouAnalysis,
@@ -62,6 +62,7 @@ type QueryEditorFormProps = {
   derivedVersionSelection?: { loading: boolean; error?: string };
   loading: boolean;
   definitionsError: string | null;
+  derivedLabelDiscovery?: DerivedLabelDiscovery;
   labelValues: ReadonlyMap<string, string[]>;
   loadingLabels: ReadonlySet<string>;
   labelErrors: ReadonlyMap<string, string>;
@@ -622,6 +623,7 @@ export function QueryEditorForm({
   derivedVersionSelection,
   loading,
   definitionsError,
+  derivedLabelDiscovery,
   labelValues,
   loadingLabels,
   labelErrors,
@@ -1030,7 +1032,7 @@ export function QueryEditorForm({
       incompleteFilters ? h("span", { style: STYLES.muted }, `${incompleteFilters} filter${incompleteFilters === 1 ? "" : "s"} without a value ${incompleteFilters === 1 ? "is" : "are"} ignored`) : null,
     ),
     ...filters.map((filter, index) => {
-      const key = labelDiscoveryKey(query, filter.label);
+      const key = labelDiscoveryKey(query, filter.label, undefined, derivedLabelDiscovery);
       return h("div", { key: `${index}:${filter.label}`, style: STYLES.subRow },
         h(Dropdown, {
           id: `bayou-filter-${index}-label`,
@@ -1538,10 +1540,20 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     return () => { cancelled = true; };
   }, [datasource, historyKey, scopeContext, derivedId, pinnedVersion, historyRevision]);
 
+  const historicalDerived = historyKey
+    ? history?.datasource === datasource && history.key === historyKey
+      ? { loading: false, version: history.version, error: history.error }
+      : { loading: true }
+    : undefined;
+  const discoveryShape = historicalDerived ? historicalDerived.version : derived;
+  const derivedLabelDiscovery: DerivedLabelDiscovery | undefined = discoveryShape && {
+    version: "version" in discoveryShape ? discoveryShape.version : discoveryShape.currentVersion,
+    timeMode: discoveryShape.analysis?.timeMode ?? "range",
+  };
   // Saved rows and time-range changes discover values without requiring focus.
-  const discoveryContext = session.labelDiscoveryContext();
+  const discoveryContext = session.labelDiscoveryContext(derivedLabelDiscovery);
   React.useEffect(() => {
-    session.refreshLabelValues();
+    session.refreshLabelValues(derivedLabelDiscovery);
   }, [discoveryContext, range?.from.toDate().getTime(), range?.to.toDate().getTime(), state.definitions]);
 
   // A selector can become resolvable after it was saved. Repair a kind change
@@ -1648,7 +1660,8 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       namespacesLoading: state.namespacesLoading,
       namespacesError: state.namespacesError,
       definitions: state.definitions,
-      historicalDerived: historyKey ? history?.datasource === datasource && history.key === historyKey ? { loading: false, version: history.version, error: history.error } : { loading: true } : undefined,
+      historicalDerived,
+      derivedLabelDiscovery,
       derivedVersionSelection: versionSelection?.datasource === datasource && versionSelection.key === versionSelectionKey ? versionSelection : undefined,
       loading: state.definitionsLoading,
       definitionsError: state.definitionsError,
@@ -1664,7 +1677,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
       onRetryNamespaces: () => session.retryNamespaces(),
       onRetryDefinitions: () => session.retryDefinitions(),
-      onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot),
+      onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot, derivedLabelDiscovery),
       onEditingFunction: (index: number | null) => session.setEditingFunctionIndex(index),
       onExplorer: (changes: Partial<ExplorerState>) => session.setExplorer(changes),
     }),

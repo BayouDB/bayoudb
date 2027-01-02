@@ -7,6 +7,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import { MAX_QUERY_SERIES } from "../../web/lib/query/contract";
 import { MAX_ANALYSIS_LEGEND_LENGTH, MAX_FORMULA_LEGEND_LENGTH } from "../src/alert-contract";
 import { FormulaAutoRun } from "../src/auto-run";
+import type { LabelDiscoveryTarget } from "../src/datasource";
 import { labelDiscoveryKey } from "../src/session";
 import { BayouTemplating } from "../src/templating";
 import { templateService } from "./template-service";
@@ -1511,6 +1512,43 @@ async function targetEditor(query: BayouQuery, overrides: Partial<Parameters<typ
   await Bun.sleep(0);
   return { props, commits, runs, redraw, close: () => { draft?.hooks.unmount(); formula?.unmount(); author.unmount(); root.unmount(); } };
 }
+
+test("Builder discovers filter values using the selected derived version, not the saved chart mode", async () => {
+  const pending = Promise.withResolvers<BayouDerivedVersionMetadata[]>();
+  const current: BayouDerivedDefinitionMetadata = { ...derivedDefinition, analysis: { timeMode: "range", notices: [] } };
+  const historical: BayouDerivedVersionMetadata = { ...current, version: 1, sourceVersionId: current.definitionId,
+    analysis: { timeMode: "series", notices: [] } };
+  const pinned: BayouQuery = { ...derivedQuery, timeMode: "range", version: { mode: "number", number: 1 },
+    filters: [{ label: "region", op: "in", values: [] }] };
+  const getLabelValues = mock(async (target: LabelDiscoveryTarget) => [target.discoveryTimeMode === "series" ? "historical" : "current"]);
+  const editor = await targetEditor(pinned, {
+    getQueryDefinitions: async () => [...definitions, current],
+    getDerivedVersions: () => pending.promise,
+    getLabelValues,
+  });
+  const options = () => dropdown(editor.redraw().tree, "bayou-filter-0-value");
+  try {
+    editor.props.range = { from: { toDate: () => new Date(0) }, to: { toDate: () => new Date(60_000) } };
+    options();
+    expect(getLabelValues).not.toHaveBeenCalled();
+    pending.resolve([historical]);
+    await Bun.sleep(0);
+    options();
+    expect(getLabelValues.mock.calls[0]?.[0]).toEqual({ ...pinned, discoveryTimeMode: "series" });
+    await Bun.sleep(0);
+    const discovered = options();
+    expect(discovered.props.options.map(({ value }) => value)).toEqual(["historical"]);
+    choose(discovered, "historical");
+    expect(editor.commits).toEqual([{ ...pinned, filters: [{ label: "region", op: "in", values: ["historical"] }] }]);
+
+    editor.props.query = { ...pinned, timeMode: "series", version: { mode: "current" } };
+    expect(options().props.options).toEqual([]);
+    expect(getLabelValues.mock.calls[1]?.[0]).toEqual({ ...editor.props.query, discoveryTimeMode: "range" });
+    await Bun.sleep(0);
+    expect(options().props.options.map(({ value }) => value)).toEqual(["current"]);
+    expect(getLabelValues).toHaveBeenCalledTimes(2);
+  } finally { editor.close(); }
+});
 
 test("Builder preserves pinned query options when only the definition selector spelling changes", async () => {
   const historical: BayouDerivedVersionMetadata = { ...derivedDefinition, version: 1, sourceVersionId: derivedDefinition.definitionId };

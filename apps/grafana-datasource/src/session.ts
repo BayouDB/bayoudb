@@ -2,7 +2,8 @@ import { parseOffsetDuration } from "../../web/lib/query/offset";
 import { canonicalSelectorId, hasTemplate } from "./templating";
 import { isConfiguredTarget } from "./contract";
 import { defaultAggregations, selectedVersions, versionsAreCompatible } from "./metadata";
-import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from "./types";
+import type { LabelDiscoveryTarget } from "./datasource";
+import type { BayouDefinitionMetadata, BayouNamespaceSummary, BayouQuery, BayouTimeMode } from "./types";
 
 /**
  * Browsing state for the metric catalog. A `Combobox` menu is only as wide as
@@ -41,7 +42,7 @@ export type EditorSessionSources = {
   getNamespaces(): Promise<BayouNamespaceSummary[]>;
   getQueryDefinitions(namespaceId: string): Promise<BayouDefinitionMetadata[]>;
   getLabelValues(
-    target: BayouQuery,
+    target: LabelDiscoveryTarget,
     label: string,
     valueType: "numeric" | "string",
     from: Date,
@@ -83,11 +84,15 @@ function labelDiscoveryTarget(query: BayouQuery, slot?: number): BayouQuery | un
     definitionId: input.definitionId, version: { mode: "number", number: input.version }, filters: input.filters };
 }
 
+/** The selected published version can change even while the chart follows current. */
+export type DerivedLabelDiscovery = { version: number; timeMode: BayouTimeMode };
+
 /** A label shared by two inputs can still have entirely different values. */
-export function labelDiscoveryKey(query: BayouQuery, label: string, slot?: number): string {
+export function labelDiscoveryKey(query: BayouQuery, label: string, slot?: number, derived?: DerivedLabelDiscovery): string {
   const target = labelDiscoveryTarget(query, slot);
   return JSON.stringify([target?.namespaceId, target?.sourceKind ?? "metric", target?.definitionId,
-    target?.version ?? { mode: "current" }, query.offsetSeconds, target?.offsetSeconds, label,
+    target?.version ?? { mode: "current" }, target?.sourceKind === "derived_metric" ? derived : undefined,
+    query.offsetSeconds, target?.offsetSeconds, label,
     (target?.filters ?? []).filter((filter) => filter.label !== label && filter.values.length > 0)]);
 }
 
@@ -487,10 +492,10 @@ export class EditorSession {
   }
 
   /** Keep the Builder effect and the session cache on the same discovery keys. */
-  labelDiscoveryContext(): string {
+  labelDiscoveryContext(derived?: DerivedLabelDiscovery): string {
     const query = this.query();
     return JSON.stringify(labelRequests(query).map(({ label, slot }) => [
-      labelDiscoveryKey(query, label, slot), this.resolvedLabelDiscoveryKey(query, label, slot),
+      labelDiscoveryKey(query, label, slot, derived), this.resolvedLabelDiscoveryKey(query, label, slot),
     ]));
   }
 
@@ -526,32 +531,33 @@ export class EditorSession {
   }
 
   /** Restored rows load immediately; changing source, filters, or time invalidates discovery. */
-  refreshLabelValues(): void {
+  refreshLabelValues(derived?: DerivedLabelDiscovery): void {
     const query = this.query();
     const { from, to } = this.host.range();
-    const context = JSON.stringify([this.generation, from.getTime(), to.getTime(), this.labelDiscoveryContext()]);
+    const context = JSON.stringify([this.generation, from.getTime(), to.getTime(), this.labelDiscoveryContext(derived)]);
     if (context !== this.labelContext) {
       ++this.labelGeneration;
       this.labelContext = context;
       this.set({ labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map() });
     }
     for (const { label, slot } of labelRequests(query)) {
-      const key = labelDiscoveryKey(query, label, slot);
-      if (!this.state.labelValues.has(key) && !this.state.labelErrors.has(key)) this.loadLabelValues(label, slot);
+      const key = labelDiscoveryKey(query, label, slot, derived);
+      if (!this.state.labelValues.has(key) && !this.state.labelErrors.has(key)) this.loadLabelValues(label, slot, derived);
     }
   }
 
-  loadLabelValues(label: string, slot?: number): void {
+  loadLabelValues(label: string, slot?: number, derived?: DerivedLabelDiscovery): void {
     const current = this.query();
     const query = labelDiscoveryTarget(current, slot);
-    const key = labelDiscoveryKey(current, label, slot);
+    const key = labelDiscoveryKey(current, label, slot, derived);
     if (!query || !isConfiguredTarget(query) || this.state.loadingLabels.has(key)) return;
-    const definition = this.state.definitions.find((item) => item.definitionId === canonicalSelectorId(this.resolved(query.definitionId ?? "")));
+    const definition = this.state.definitions.find((item) => item.definitionId === canonicalSelectorId(this.resolved(query.definitionId ?? ""))
+      && item.kind === (query.sourceKind ?? "metric"));
     if (!definition) return;
-    // A derived source has no value type of its own; discovery runs the derived
-    // query itself grouped by the one dimension over the entire range.
+    // A historical pin must wait for its own shape; the current definition may
+    // require a different time mode.
     const discovery = definition.kind === "derived_metric"
-      ? { valueType: "numeric" as const }
+      ? derived && { valueType: "numeric" as const }
       : (() => {
         const versions = selectedVersions(definition, query.version ?? { mode: "current" });
         const metadata = versions[0];
@@ -570,7 +576,10 @@ export class EditorSession {
     const discover = () => {
       try {
         const offsetSeconds = slot === undefined ? undefined : this.labelDiscoveryOffset(current, query, slot);
-        const target = offsetSeconds === undefined ? query : { ...query, offsetSeconds };
+        const target: LabelDiscoveryTarget = { ...query,
+          ...(offsetSeconds === undefined ? {} : { offsetSeconds }),
+          ...(definition.kind === "derived_metric" && derived ? { discoveryTimeMode: derived.timeMode } : {}),
+        };
         return this.host.datasource.getLabelValues(target, label, discovery.valueType, from, to);
       } catch (cause) { return Promise.reject(cause); }
     };

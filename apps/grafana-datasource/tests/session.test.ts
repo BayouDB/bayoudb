@@ -324,6 +324,37 @@ test("equation value discovery pins each input and ignores stale source/range re
   expect(session.snapshot().labelValues.get(labelDiscoveryKey(session.query(), "region", 1))).toEqual([]);
 });
 
+test("derived discovery invalidates in-flight results when selected metadata changes without a chart edit", async () => {
+  const definition: BayouDefinitionMetadata = { kind: "derived_metric", namespaceId: defaultNamespace.id, definitionId: "derived",
+    name: "derived", description: null, currentVersion: 2, status: "current", minimumGranularitySeconds: 60,
+    dimensions: [{ id: "region", name: "region" }], outputUnit: null, formulaSummary: "A", dependencyIssues: [] };
+  const query: BayouQuery = { refId: "A", namespaceId: definition.namespaceId, definitionId: definition.definitionId,
+    sourceKind: "derived_metric", version: { mode: "current" }, filters: [{ label: "region", op: "in", values: [] }] };
+  const requests: Array<{ args: Parameters<EditorSessionHost["datasource"]["getLabelValues"]>; resolve(values: string[]): void }> = [];
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [definition],
+      getLabelValues: (...args) => new Promise(resolve => requests.push({ args, resolve })) },
+    query: () => query, range: () => ({ from: new Date(0), to: new Date(60_000) }), commit: () => {}, changed: () => {},
+  });
+  await session.start();
+  const range = { version: 2, timeMode: "range" } as const;
+  const series = { version: 2, timeMode: "series" } as const;
+  const latest = { ...series, version: 3 };
+  const key = (metadata: typeof range | typeof series | typeof latest) => labelDiscoveryKey(query, "region", undefined, metadata);
+  session.refreshLabelValues(range);
+  session.refreshLabelValues(series);
+  session.refreshLabelValues(latest);
+  session.refreshLabelValues(latest);
+  expect(requests.map(({ args }) => args[0].discoveryTimeMode)).toEqual(["range", "series", "series"]);
+  requests[2]!.resolve(["latest"]);
+  requests[0]!.resolve(["stale range"]);
+  requests[1]!.resolve(["stale series"]);
+  await settle();
+  expect([...session.snapshot().labelValues]).toEqual([[key(latest), ["latest"]]]);
+  expect(key(latest)).not.toBe(key(series));
+  expect(key(series)).not.toBe(key(range));
+});
+
 test("discovery retries failures explicitly and updates when another filter narrows the input", async () => {
   let calls = 0;
   const initial: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "errors", filters: [{ label: "region", op: "in", values: [] }] };
