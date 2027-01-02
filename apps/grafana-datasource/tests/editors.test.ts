@@ -2579,3 +2579,41 @@ test.each(["metric", "derived_metric"] as const)("Builder blocks %s queries abov
     expect(editor.runs.at(-1)?.filters?.at(-1)?.values).toEqual([]);
   } finally { editor.close(); }
 });
+
+test.each(["metric", "derived_metric", "inline_equation", "analysis"] as const)("Builder %s checks active request shape before running", async sourceKind => {
+  const input = { slot: 0, definitionId: baseQuery.definitionId, version: 3, aggregation: { kind: "avg" as const }, filters: [], groupBy: ["region"] };
+  const ranking = { direction: "top", limit: MAX_QUERY_SERIES + 1, by: "range" } as const;
+  const query: BayouQuery = sourceKind === "metric" ? { ...baseQuery, aggregations: [{ kind: "sum", groupBy: ["region"], ranking }] }
+    : sourceKind === "derived_metric" ? { ...derivedQuery, groupBy: ["region"], ranking }
+    : sourceKind === "inline_equation" ? { ...baseQuery, sourceKind, equation: { expression: "A", inputs: [input] }, ranking }
+    : { ...baseQuery, sourceKind, timeMode: "range", analysis: { operation: { kind: "trend", output: "slope" }, inputs: [input] } };
+  const editor = await targetEditor(query);
+  const view = () => {
+    const { tree, equation } = editor.redraw();
+    return equation ?? tree;
+  };
+  const chart = sourceKind === "inline_equation" || sourceKind === "analysis";
+  try {
+    expect(text(view())).toContain(sourceKind === "analysis" ? "bucketed" : "whole group count");
+    expect(editor.commits).toEqual([]);
+    if (sourceKind === "analysis") choose(dropdown(view(), "analysis-output"), "line");
+    else choose(dropdown(view(), chart ? "equation-A-interval" : "bayou-rollup"), "300");
+    expect(editor.commits).toHaveLength(1);
+    expect(editor.props.query).toMatchObject(sourceKind === "metric" ? { aggregations: query.aggregations }
+      : sourceKind === "analysis" ? { timeMode: "range" } : { ranking });
+    if (chart) {
+      const run = sourceKind === "analysis" ? "Run analysis" : "Run equation";
+      expect(control(view(), run)?.props.disabled).toBe(true);
+      await Bun.sleep(450);
+    }
+    expect(editor.runs).toEqual([]);
+    if (sourceKind === "metric") (control(view(), "Edit sum")!.props.onClick as () => void)();
+    if (sourceKind === "analysis") choose(dropdown(view(), "equation-A-interval"), "300");
+    else choose(dropdown(view(), sourceKind === "metric" ? "ranking-A-0-sum-show" : "ranking-A-show"), "all");
+    if (chart) {
+      view();
+      await Bun.sleep(450);
+    }
+    expect(editor.runs).toEqual([editor.props.query]);
+  } finally { editor.close(); }
+});

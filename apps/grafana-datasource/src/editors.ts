@@ -1,10 +1,8 @@
 import type { SeriesRanking } from "../../web/lib/query/ranking";
 import { parseOffsetDuration, formatOffset } from "../../web/lib/query/offset";
 import React from "react";
-import { buildAnalysisApiRequest } from "./analysis";
-import { MAX_LABEL_FILTERS, MAX_PERCENTILES, MAX_QUERY_SERIES, MAX_QUERY_VERSIONS, QueryValidationError } from "../../web/lib/query/contract";
+import { MAX_LABEL_FILTERS, MAX_PERCENTILES, MAX_QUERY_SERIES, MAX_QUERY_VERSIONS } from "../../web/lib/query/contract";
 import type { AnalysisOperation } from "../../web/lib/query/analysis-contract";
-import { parseChartEquationRequest } from "../../web/lib/query/equation-contract";
 import { MAX_ANALYSIS_LEGEND_LENGTH, MAX_FORMULA_LEGEND_LENGTH, TOP_VALUES_CATEGORY_LABEL } from "./alert-contract";
 import { FormulaAutoRun } from "./auto-run";
 import { BayouQLEditor } from "./code-editor";
@@ -13,11 +11,12 @@ import { Combobox, Drawer, FilterInput, Icon, IconButton, InlineField, Tooltip }
 import type { ComboboxOption, ComboboxProps } from "@grafana/ui";
 
 import type { BayouDataSource } from "./datasource";
-import { buildEquationApiRequest, equationInputMetadata, equationShape, inputLetter } from "./equation";
+import { equationInputMetadata, inputLetter } from "./equation";
 import { canonicalSelectorId, hasTemplate } from "./templating";
 import { bucketSeconds, MAX_ROLLUP_SECONDS } from "./interval";
-import { chartSampling, completeFilters, DEFAULT_PERCENTILES, targetAggregations } from "./contract";
+import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, durationFits, selectedVersions, versionsAreCompatible } from "./metadata";
+import { chartGranularity, TargetValidationError, unavailableDependency, validateChartTarget, validateDerivedTarget, validateMetricTarget, validateMetricVersions, type DerivedShape } from "./target-validation";
 import type { DerivedLabelDiscovery, EditorSessionState, ExplorerState } from "./session";
 import { codeDraftTargetKey, EditorSession, INITIAL_SESSION_STATE, labelDiscoveryKey } from "./session";
 import type {
@@ -573,8 +572,8 @@ function reconcileDerivedShape(origin: BayouQuery, shape: BayouDerivedDefinition
 }
 
 function unavailableDependencyError(shape: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata | undefined): string | undefined {
-  const unavailable = shape?.dependencyIssues.find(issue => issue.issue === "unavailable");
-  if (unavailable) return `Input ${unavailable.alias} cannot be queried: its pinned source is unavailable${unavailable.unavailableReason ? ` (${unavailable.unavailableReason})` : ""}.`;
+  const message = unavailableDependency(shape);
+  return message && `${message}.`;
 }
 
 function metricFunctionOptions(valueType: "numeric" | "string"): Option[] {
@@ -598,55 +597,34 @@ function reconcileMetricVersion(query: BayouQuery, versions: BayouMetricDefiniti
   };
 }
 
-function catalogProblem(query: BayouQuery, definition?: BayouDefinitionMetadata, shape?: BayouDerivedDefinitionMetadata | BayouDerivedVersionMetadata): string | undefined {
+function catalogProblem(query: BayouQuery, definition?: BayouDefinitionMetadata, shape?: DerivedShape): string | undefined {
   if (!definition) return "The selected definition is unavailable. Choose a readable definition.";
   if (definition.kind !== (query.sourceKind ?? "metric")) return `The selector now resolves to a ${definitionKindLabel(definition).toLowerCase()}. Reselect it in Metrics to change the query's source kind.`;
   const version = query.version ?? { mode: "current" };
-  let projection: string[];
-  let grouping: string[];
-  let granularities: number[];
-  if (definition.kind === "derived_metric") {
-    if (version.mode === "all") return "Saved equations require a single version. Choose Current or a specific version.";
-    if (!shape) return "The selected saved equation version is unavailable.";
-    const dependencyError = unavailableDependencyError(shape);
-    if (dependencyError) return dependencyError;
-    if (shape.analysis) {
-      const mode = shape.analysis.timeMode;
-      if (mode && mode !== (query.timeMode ?? "series")) return `This saved analysis requires ${mode === "range" ? "Entire range (stat)" : "time series"}. Change Granularity to run it.`;
-      if (chartSampling(query, 1000).downsample) return "This saved analysis requires sampling to be off.";
-      if (query.ranking) return "This saved analysis does not support ranking. Remove group ranking to run it.";
+  try {
+    if (definition.kind === "derived_metric") {
+      if (version.mode === "all") return "Saved equations require a single version. Choose Current or a specific version.";
+      if (!shape) return "The selected saved equation version is unavailable.";
+      validateDerivedTarget(query, shape);
+    } else {
+      const versions = selectedVersions(definition, version);
+      validateMetricVersions(versions);
+      validateMetricTarget(query, versions);
     }
-    projection = shape.dimensions.map(({ name }) => name);
-    grouping = query.groupBy ?? [];
-    granularities = [shape.minimumGranularitySeconds];
-  } else {
-    const versions = selectedVersions(definition, version);
-    if (!versions.length) return "The selected metric version is unavailable. Choose another version.";
-    if (!versionsAreCompatible(versions) || versions.length > MAX_QUERY_VERSIONS) return "Choose a compatible selection of metric versions.";
-    const functions = targetAggregations(query);
-    const supported = metricFunctionOptions(versions[0]!.valueType);
-    const incompatible = functions.find(fn => !supported.some(({ value }) => value === fn.kind));
-    if (incompatible) return `The selected metric version does not support ${incompatible.kind}(). Remove the function to run this query.`;
-    if (functions.some(fn => fn.kind === "top_values" && fn.groupBy?.includes(TOP_VALUES_CATEGORY_LABEL))) {
-      return `top_values reserves ${TOP_VALUES_CATEGORY_LABEL} for the category label. Remove it from top_values grouping to run this query.`;
-    }
-    projection = versions[0]!.labels.map(({ name }) => name);
-    grouping = functions.flatMap(fn => fn.groupBy ?? []);
-    granularities = versions.map(item => item.granularitySeconds);
+  } catch (error) {
+    if (!(error instanceof TargetValidationError)) throw error;
+    const { label, granularity, requiredTime, aggregate, mixedHistory } = error.detail;
+    if (requiredTime) return `This saved analysis requires ${requiredTime === "range" ? "Entire range (stat)" : "time series"}. Change Granularity to run it.`;
+    if (error.location.field === "sampling") return "This saved analysis requires sampling to be off.";
+    if (error.location.field === "ranking") return "This saved analysis does not support ranking. Remove group ranking to run it.";
+    if (aggregate !== undefined) return `The selected metric version does not support ${aggregate}(). Remove the function to run this query.`;
+    if (label !== undefined) return label === TOP_VALUES_CATEGORY_LABEL && error.message.startsWith("top_values reserves")
+      ? `${error.message}. Remove it from top_values grouping to run this query.`
+      : `The selected version does not declare “${label}”. Remove it from grouping or filters to run this query.`;
+    if (mixedHistory) return "Choose an explicit bucket for history with different stored resolutions.";
+    if (granularity !== undefined) return `The ${error.location.field === "offset" ? "time offset" : "bucket"} must be a multiple of stored resolution ${formatDuration(granularity)}.`;
+    return error.message.replace(`must contain at most ${MAX_LABEL_FILTERS} filters`, `Use at most ${MAX_LABEL_FILTERS} filters. Remove a populated filter to run this query`) + ".";
   }
-  if (query.timeMode !== "range") {
-    const bucket = bucketSeconds(query.bucketSeconds);
-    if (bucket === undefined && new Set(granularities).size > 1) return "Choose an explicit bucket for history with different stored resolutions.";
-    const incompatible = granularities.find(width => bucket !== undefined && bucket % width !== 0);
-    if (incompatible !== undefined) return `The bucket must be a multiple of stored resolution ${formatDuration(incompatible)}.`;
-  }
-  const offset = parseOffsetDuration(query.offsetSeconds);
-  const incompatibleOffset = granularities.find(width => offset && offset % width !== 0);
-  if (incompatibleOffset !== undefined) return `The time offset must be a multiple of stored resolution ${formatDuration(incompatibleOffset)}.`;
-  const filters = completeFilters(query);
-  if (filters.length > MAX_LABEL_FILTERS) return `Use at most ${MAX_LABEL_FILTERS} filters. Remove a populated filter to run this query.`;
-  const undeclared = [...grouping, ...filters.map(({ label }) => label)].find(label => !projection.includes(label));
-  if (undeclared !== undefined) return `The selected version does not declare “${undeclared}”. Remove it from grouping or filters to run this query.`;
 }
 
 function changeCatalogSource(query: BayouQuery, definitionId: string, definition: BayouDefinitionMetadata,
@@ -1335,35 +1313,26 @@ function pinInput(version: BayouMetricVersionMetadata, operation?: AnalysisOpera
   return { version: version.version, aggregation: { kind: operation === "slo" ? "count" : version.valueType === "string" ? "approx_distinct" : "sum" } };
 }
 
-function chartRequestProblem(query: BayouQuery): string | undefined {
-  // The editor validates shape; the actual query range is supplied at execution.
-  const from = new Date("2026-01-01T00:00:00Z");
-  const to = new Date("2026-01-02T00:00:00Z");
-  try {
-    if (query.sourceKind === "analysis") buildAnalysisApiRequest(query, from, to);
-    else parseChartEquationRequest(buildEquationApiRequest(query, from, to, false, 1000));
-  } catch (error) {
-    return error instanceof QueryValidationError ? Object.values(error.fields).flat().join("; ")
-      : error instanceof Error ? error.message : "Choose valid inputs";
-  }
-}
-
-function chartInputProblem(inputs: BayouEquationInput[], catalog: BayouMetricDefinitionMetadata[], operation?: AnalysisOperation["kind"]): string | undefined {
-  for (const input of inputs) {
-    const metadata = equationInputMetadata(input, catalog);
-    if (!metadata) continue;
-    const letter = inputLetter(input.slot);
-    if ((operation === "set" && metadata.valueType !== "string") || ((operation === "trend" || operation === "correlation") && metadata.valueType !== "numeric")) {
-      return `${letter}: choose string metrics for sets and numeric metrics for trends or correlation.`;
-    }
-    if (!inputFunctionOptions(metadata.valueType, operation).some(({ value }) => value === input.aggregation.kind)) {
-      return `${letter}: ${input.aggregation.kind}() is incompatible with the selected metric version. Choose a supported aggregate.`;
-    }
-    const declared = new Set(metadata.labels.map(({ name }) => name));
-    const split = input.groupBy.find(label => !declared.has(label));
-    if (split !== undefined) return `${letter}: split label ${split} is not declared by the selected metric version. Remove it or choose a matching metric.`;
-    const filter = input.filters.find(({ label, values }) => label && values.length && !declared.has(label));
-    if (filter) return `${letter}: filter label ${filter.label} is not declared by the selected metric version. Remove it or choose a matching metric.`;
+function chartProblem(query: BayouQuery, versions: (BayouMetricVersionMetadata | undefined)[]) {
+  try { validateChartTarget(query, versions); }
+  catch (error) {
+    if (!(error instanceof TargetValidationError)) throw error;
+    const { field, inputIndex } = error.location;
+    const inputs = (query.sourceKind === "analysis" ? query.analysis : query.equation)?.inputs;
+    const letter = inputIndex === undefined ? "" : `${inputLetter(inputs![inputIndex]!.slot)}: `;
+    const { aggregate, label, granularity } = error.detail;
+    const message = (() => {
+      switch (field) {
+        case "aggregate": return `${aggregate}() is incompatible with the selected metric version. Choose a supported aggregate.`;
+        case "group": case "filter": return `${field === "group" ? "split" : "filter"} label ${label} is not declared by the selected metric version. Remove it or choose a matching metric.`;
+        case "selector": return "choose string metrics for sets and numeric metrics for trends or correlation.";
+        case "version": return `${error.message.charAt(0).toLowerCase()}${error.message.slice(1)}.`;
+        case "interval": return granularity === undefined ? error.message : "Choose Auto or an interval compatible with every input.";
+        case "offset": return granularity === undefined ? error.message : `time offset must be a multiple of ${granularity}s.`;
+        default: return error.message;
+      }
+    })();
+    return { message: letter + message, field };
   }
 }
 
@@ -1387,41 +1356,16 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
     onPatch({ ...rest, ...(next ? { analysis: { ...analysis, inputs: next.inputs, name: next.name, bucketSeconds: next.bucketSeconds } } : {}) }, run);
   };
   const catalog = definitions.filter((item): item is BayouMetricDefinitionMetadata => item.kind === "metric");
-  const shape = equationShape(resolvedEquation.inputs, catalog);
+  const versions = resolvedEquation.inputs.map(input => equationInputMetadata(input, catalog));
+  const minimum = chartGranularity(versions);
   const operation = analysis?.operation.kind;
-  const requestError = chartRequestProblem(resolvedQuery);
+  const problem = chartProblem(resolvedQuery, versions);
   const pending = equation.inputs.find(input => input.version === undefined && input.definitionId && hasTemplate(input.definitionId));
-  const unavailable = !loading && resolvedEquation.inputs.find(input => input.definitionId && !equationInputMetadata(input, catalog));
+  const problemMessage = pending ? `${inputLetter(pending.slot)}: waiting for the selected metric's current version.` : problem?.message;
   const baseInput = equation.inputs[0];
-  let intervalError: string | undefined;
-  if (query.timeMode !== "range") {
-    try {
-      const interval = bucketSeconds(resolvedEquation.bucketSeconds);
-      if (interval !== undefined && shape.minimum > 0 && (interval < shape.minimum || interval % shape.minimum !== 0)) {
-        intervalError = "Choose Auto or an interval compatible with every input.";
-      }
-    } catch (cause) { intervalError = cause instanceof Error ? cause.message : "Invalid interval"; }
-  }
-  let offsetError: string | undefined;
-  try {
-    const total = (analysis ? 0 : parseOffsetDuration(resolvedQuery.offsetSeconds)) ?? 0;
-    for (const input of resolvedEquation.inputs) {
-      const seconds = total + (parseOffsetDuration(input.offsetSeconds) ?? 0);
-      parseOffsetDuration(seconds);
-      const metadata = equationInputMetadata(input, catalog);
-      if (metadata && seconds % metadata.granularitySeconds !== 0) offsetError = `${inputLetter(input.slot)}: time offset must be a multiple of ${metadata.granularitySeconds}s.`;
-    }
-  } catch (cause) { offsetError = cause instanceof Error ? cause.message : "Invalid time offset"; }
-  const problem = (pending ? `${inputLetter(pending.slot)}: waiting for the selected metric's current version.` : undefined)
-    || offsetError
-    || (unavailable ? `${inputLetter(unavailable.slot)}: the selected metric version is unavailable.` : undefined)
-    || chartInputProblem(resolvedEquation.inputs, catalog, operation)
-    || intervalError
-    || requestError
-    || (query.timeMode !== "range" && shape.minimum > MAX_ROLLUP_SECONDS ? "These inputs cannot share a bucket within the 31-day query limit." : undefined);
   const patchEquation = (changes: Partial<BayouChartEquation>) => commit({ equation: { ...equation, ...changes } }, false);
   const patchInput = (slot: number, changes: Partial<BayouEquationInput>) => patchEquation({ inputs: equation.inputs.map((input) => input.slot === slot ? { ...input, ...changes } : analysis && changes.groupBy ? { ...input, groupBy: changes.groupBy } : input) });
-  const ready = !problem && !disabled && !loading && !templateError;
+  const ready = !problemMessage && !disabled && !loading && !templateError;
   const refreshKey = formulaRunKey(query, resolvedQuery);
   React.useEffect(() => {
     if (!pending || disabled || loading || !isAutoRunCurrent(refreshKey)) return;
@@ -1539,7 +1483,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
         } }, "+ Add input"),
     ),
     analysis ? h("div", { style: STYLES.section },
-      problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null,
+      problemMessage ? h("p", { role: "status", style: STYLES.warning }, problemMessage) : null,
       h("button", { type: "button", style: STYLES.textAction, "aria-label": "Run analysis", disabled: !ready, onClick: runNow }, "Run analysis")) : h("div", { style: { ...STYLES.section, gap: 10, maxWidth: 640, width: "100%", boxSizing: "border-box" } },
       h("div", { style: { ...STYLES.row, justifyContent: "space-between" } },
         h("label", { htmlFor: `equation-${query.refId}-expression`, style: STYLES.fieldLabel }, "Formula"),
@@ -1549,7 +1493,7 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
             style: { ...STYLES.textAction, fontSize: 11, opacity: ready ? 0.8 : 0.4 }, disabled: !ready, onClick: runNow }, "Run now"))),
       h("textarea", { id: `equation-${query.refId}-expression`, style: { ...STYLES.input, boxSizing: "border-box", fontFamily: "monospace", fontSize: 14, lineHeight: 1.6, height: 82, minHeight: 82, maxHeight: 240, resize: "vertical", padding: "10px 12px" },
         value: equation.expression, rows: 2, spellCheck: false, placeholder: "A / B * 100", maxLength: 2048,
-        "aria-invalid": !!requestError, "aria-describedby": `equation-${query.refId}-help`,
+        "aria-invalid": problem?.field === "request", "aria-describedby": `equation-${query.refId}-help`,
         onChange: (event: InputEvent) => patchEquation({ expression: event.target.value }),
         onKeyDown: (event: { key: string; ctrlKey?: boolean; metaKey?: boolean; preventDefault(): void }) => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); runNow(); }
@@ -1562,12 +1506,12 @@ export function ChartEquationEditor({ query, resolvedQuery = query, templateErro
             patchEquation({ expression: example.text, inputs });
           } }, example.name))),
       h("p", { id: `equation-${query.refId}-help`, style: STYLES.equationHint }, "Use input letters, numbers, numeric $variables, + − * / and parentheses."),
-      problem ? h("p", { role: "status", style: STYLES.warning }, problem) : null),
+      problemMessage ? h("p", { role: "status", style: STYLES.warning }, problemMessage) : null),
     h("div", { style: STYLES.row },
       h(Dropdown, { id: `equation-${query.refId}-interval`, label: "Interval", inline: true, width: 20,
-        options: [...(analysis && ["trend", "correlation"].includes(analysis.operation.kind) ? [] : [{ value: "range", label: "Entire range (stat)" }]), { value: "", label: shape.minimum ? `Auto · ${formatDuration(shape.minimum)}` : "Auto" }, ...(shape.minimum ? rollupOptions(shape.minimum) : []), ...templateOptions],
+        options: [...(analysis && ["trend", "correlation"].includes(analysis.operation.kind) ? [] : [{ value: "range", label: "Entire range (stat)" }]), { value: "", label: minimum ? `Auto · ${formatDuration(minimum)}` : "Auto" }, ...(minimum ? rollupOptions(minimum) : []), ...templateOptions],
         createCustomValue: true, title: "Choose an interval or a variable containing seconds or a duration such as 5m.",
-        value: query.timeMode === "range" ? "range" : equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !shape.minimum,
+        value: query.timeMode === "range" ? "range" : equation.bucketSeconds === undefined ? "" : String(equation.bucketSeconds), disabled: disabled || !minimum,
         onChange: (option) => commit({ timeMode: option.value === "range" ? "range" : "series", equation: { ...equation, bucketSeconds: selectedInterval(option.value) } }, false) }),
       h("label", { style: { ...STYLES.row, marginLeft: 8, flex: 1 } }, "Legend", h("input", { style: { ...STYLES.input, width: 220 }, value: equation.name ?? "", placeholder: analysis ? "Analysis (default)" : "Formula (default)", maxLength: analysis ? MAX_ANALYSIS_LEGEND_LENGTH : MAX_FORMULA_LEGEND_LENGTH,
         onChange: (event: InputEvent) => patchEquation({ name: event.target.value }) }))),
@@ -1738,7 +1682,6 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     const current = session.query();
     const next = { ...current, ...changes };
     const pending = pendingDefinition.current;
-    const source = next.definitionId ? resolveDefinition(next) : undefined;
     const catalog = next.sourceKind !== "inline_equation" && next.sourceKind !== "analysis";
     if ("definitionId" in changes || "version" in changes) {
       session.clearSelectionState();
@@ -1753,21 +1696,27 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     } else {
       pendingDefinition.current = undefined;
     }
-    if (run && catalog) {
-      run = !pendingDefinition.current && !!source;
-      if (run && source) {
-        try {
-          const resolved = datasource.applyTemplateVariables(next);
+    if (run) {
+      try {
+        const resolved = datasource.applyTemplateVariables(next);
+        const { definitions, definitionsLoading, definitionsError, namespaces } = session.snapshot();
+        const scoped = definitions.filter(item => item.namespaceId === resolved.namespaceId);
+        run = !pendingDefinition.current && !definitionsLoading && !definitionsError && namespaces.some(item => item.id === resolved.namespaceId);
+        if (run && catalog) {
+          const source = scoped.find(item => item.definitionId === resolved.definitionId);
           let shape = options?.shape;
-          if (source.kind === "derived_metric" && !shape) {
+          if (source?.kind === "derived_metric" && !shape && next.version?.mode !== "all") {
             const number = next.version?.mode === "number" ? next.version.number : source.currentVersion;
             const key = `${source.namespaceId}/${source.definitionId}/${number}`;
             shape = number === source.currentVersion ? source
               : history?.datasource === datasource && history.key === key ? history.version : undefined;
           }
           run = !catalogProblem(resolved, source, shape);
-        } catch { run = false; }
-      }
+        } else if (run) {
+          const chart = resolved.sourceKind === "analysis" ? resolved.analysis : resolved.equation;
+          validateChartTarget(resolved, chart?.inputs.map(input => equationInputMetadata(input, scoped)) ?? []);
+        }
+      } catch { run = false; }
     }
     // Entering Formula or Analysis from the catalog is a mount, not an edit.
     if (!run && changes.sourceKind && current.sourceKind !== "inline_equation" && current.sourceKind !== "analysis") {

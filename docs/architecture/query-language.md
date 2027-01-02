@@ -17,7 +17,12 @@ The compiler returns an empty `refId`: the caller preserves panel identity and
 unrelated drafts when applying. The compiler reports the first failure; spans
 are half-open UTF-16 offsets suitable for editor selections. A missing token at
 EOF uses a zero-width span. Formatting failures without equivalent source text
-use an empty span. Source is capped at 32,768 UTF-16 code units and 4,096 tokens;
+use an empty span. Once selectors and variables resolve, Code and Builder share
+pure target validation against the selected metadata and request contracts.
+Code attaches errors to source spans; Builder retains incomplete rows and
+inactive drafts. Passive discovery of a configured target does not reconcile
+its authored fields: incompatible selections stay visible and block Builder
+runs until the author fixes them. Source is capped at 32,768 UTF-16 code units and 4,096 tokens;
 metric `select` is capped at 11 functions to bound request fan-out. Formula
 complexity and request sizes share existing arithmetic and API limits.
 

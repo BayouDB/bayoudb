@@ -356,3 +356,16 @@ test("bindBayouQL requires each saved-analysis version's time mode and unsampled
     expect(request).not.toHaveProperty("ranking");
   }
 });
+
+test.each([
+  ["metric errors @all select count() every 45s", "45s", "60s"],
+  ['derived "Error rate" @1 every 60s', "60s", "120s"],
+  [`${inputA}\n${inputB}\nformula A + B every 45s`, "45s", "60s"],
+  [`${inputA}\n${inputB}\nanalysis correlation(A,B) every 45s`, "45s", "60s"],
+] as const)("bindBayouQL locates an incompatible active interval in %s", async (query, culprit, repair) => {
+  const source = header + query;
+  const { message, span } = diagnostic(await compileBayouQL(source, context));
+  expect(message).toContain("Bucket must be a multiple of stored granularity");
+  expect(source.slice(span.start, span.end)).toBe(culprit);
+  expect((await compileBayouQL(source.replace(culprit, repair), context)).ok).toBe(true);
+});
