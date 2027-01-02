@@ -488,11 +488,12 @@ test("templated namespaces and definitions survive discovery and unavailable sel
   });
   await session.start();
   namespace = alternateNamespace.id;
-  await session.start();
+  await session.refreshScope();
   namespace = "unavailable";
-  await session.start();
+  await session.refreshScope();
+  expect(session.snapshot().definitions).toEqual([]);
   expect(commits).toEqual([]);
-  expect(session.query()).toEqual(query);
+  expect(session.query()).toBe(query);
   expect(requested).toEqual([defaultNamespace.id, alternateNamespace.id]);
 });
 
@@ -1120,6 +1121,60 @@ test("refreshScope discovers newly readable namespaces without seeding or accept
   expect(commits).toEqual([]);
 });
 
+test.each([
+  ["unresolved variable", undefined],
+  ["multiple values", ["a", "b"] as string[]],
+  ["invalid UUID", "not-a-uuid"],
+  ["unreadable namespace", "aabbccdd-0000-0000-0000-000000000003"],
+] as const)("selectNamespace rejects %s without altering the current target or catalog", async (_reason, selection) => {
+  const namespace = { ...defaultNamespace, id: "aabbccdd-0000-0000-0000-000000000001" };
+  const definition = metric(namespace.id, "selected");
+  const target: BayouQuery = { refId: "A", namespaceId: namespace.id, definitionId: definition.definitionId,
+    version: { mode: "number", number: 1 }, aggregations: [{ kind: "avg" }], filters: [{ label: "region", op: "in", values: ["$region"] }] };
+  const variables: Record<string, string | string[]> = selection === undefined ? {} : { ns: selection };
+  const templating = new BayouTemplating(templateService(variables));
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  const requests: string[] = [];
+  const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: { resolveTemplate: value => templating.scalar(value), getNamespaces: async () => [namespace],
+      getQueryDefinitions: async id => { requests.push(id); return [definition]; }, getLabelValues: async () => [] },
+    changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
+  await session.start();
+  expect(session.selectNamespace("$ns")).toBe(false);
+  expect(session.snapshot().namespaceSelectionError).toContain("$ns must resolve to one readable namespace UUID");
+  expect(session.snapshot().definitions).toEqual([definition]);
+  expect(session.query()).toBe(target);
+  expect(commits).toEqual([]);
+
+  variables.ns = namespace.id.toUpperCase();
+  await session.refreshScope();
+  expect(commits).toEqual([]); // Variable resolution does not apply the rejected choice.
+  expect(session.selectNamespace("$ns")).toBe(true);
+  expect(session.snapshot().namespaceSelectionError).toBeNull();
+  expect(commits).toEqual([{ next: { ...target, namespaceId: "$ns" }, run: false }]);
+  expect(requests).toEqual([namespace.id]);
+});
+
+test("selectNamespace preserves authored sources and does not run on a different readable namespace variable", async () => {
+  const namespace = { ...alternateNamespace, id: "aabbccdd-0000-0000-0000-000000000002" };
+  const definitions = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "$metric",
+    version: { mode: "number", number: 1 }, aggregations: [{ kind: "avg" }], filters: [{ label: "region", op: "in", values: ["$region"] }] };
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: { resolveTemplate: value => value === "$ns" ? namespace.id : value,
+      getNamespaces: async () => [defaultNamespace, namespace], getQueryDefinitions: id => id === namespace.id ? definitions.promise : Promise.resolve([]),
+      getLabelValues: async () => [] }, changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
+  await session.start();
+  expect(session.selectNamespace("$ns")).toBe(true);
+  expect(session.snapshot().definitionsLoading).toBe(true);
+  const definition = metric(namespace.id, "different");
+  definitions.resolve([definition]);
+  await settle();
+  expect(session.snapshot().definitions).toEqual([definition]);
+  expect(commits).toEqual([{ next: { ...target, namespaceId: "$ns" }, run: false }]);
+});
+
 test.each(["$ns", "AABBCCDD-0000-0000-0000-000000000000"])("selectNamespace preserves the query when %s resolves to the same readable namespace", async authored => {
   const id = "aabbccdd-0000-0000-0000-000000000000";
   const first = metric(id, "first-metric");
@@ -1297,7 +1352,7 @@ test.each(["namespaces", "definitions", "acknowledged selection"] as const)("a h
   expect(commits).toHaveLength(stage === "acknowledged selection" ? 1 : 0);
 });
 
-test.each(["Code", "return to Builder"] as const)("unavailable namespace discovery respects %s ownership at delivery", async mode => {
+test.each(["Builder", "Code", "return to Builder"] as const)("unavailable namespace discovery preserves the saved source in %s", async mode => {
   const pending = Promise.withResolvers<BayouNamespaceSummary[]>();
   const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "saved",
     version: { mode: "number", number: 1 }, aggregations: [{ kind: "avg" }] };
@@ -1307,24 +1362,21 @@ test.each(["Code", "return to Builder"] as const)("unavailable namespace discove
   const session = new EditorSession({ datasource, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
     changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
   const started = session.start();
-  session.setCatalogDiscoveryMode("metadata-only");
-  const origin = codeDraftTargetKey(session.query());
+  if (mode !== "Builder") session.setCatalogDiscoveryMode("metadata-only");
   if (mode === "return to Builder") session.setCatalogDiscoveryMode("builder");
   pending.resolve([alternateNamespace]);
   await started;
   expect(session.snapshot()).toMatchObject({ namespaces: [alternateNamespace], namespacesLoading: false, definitions: [] });
+  expect(session.query()).toBe(target);
+  expect(commits).toEqual([]);
   if (mode === "Code") {
+    session.setCatalogDiscoveryMode("builder");
+    await session.refreshScope();
     expect(session.query()).toBe(target);
     expect(commits).toEqual([]);
-    const drafted = { ...target, namespaceId: alternateNamespace.id, definitionId: definition.definitionId };
-    const catalog = { namespaceId: alternateNamespace.id, namespaces: [alternateNamespace], definitions: [definition] };
-    expect(session.applyCodeTarget(drafted, catalog, origin, datasource)).toEqual(drafted);
-    expect(commits).toEqual([{ next: drafted, run: true }]);
-  } else {
-    const cleared = { refId: "A", namespaceId: defaultNamespace.id };
-    expect(session.query()).toEqual(cleared);
-    expect(commits).toEqual([{ next: cleared, run: false }]);
   }
+  expect(session.selectNamespace(alternateNamespace.id)).toBe(true);
+  expect(commits).toEqual([{ next: { refId: "A", namespaceId: alternateNamespace.id }, run: true }]);
 });
 
 test("initial discovery seeds only a genuinely empty target, not a preexisting draft without a definition", async () => {

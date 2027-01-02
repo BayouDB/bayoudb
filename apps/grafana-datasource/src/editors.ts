@@ -1619,6 +1619,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   }, [chartRunKey]);
   const scopeContext = resolveTemplate(target.namespaceId ?? "");
   const codeActive = React.useRef(false);
+  const [authoringMode, setAuthoringMode] = React.useState<"builder" | "code">("builder");
   React.useEffect(() => { void session.start(); }, [datasource, session]);
   React.useEffect(() => { session.refreshScope(); }, [target, scopeContext, session]);
 
@@ -1723,6 +1724,13 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     session.patchTarget(changes, run);
   }
 
+  function selectNamespace(namespaceId: string) {
+    if (!session.selectNamespace(namespaceId)) return;
+    setSelectorError(undefined);
+    // Accepting a namespace variable does not turn catalog arrival into an automatic Formula/Analysis run.
+    if (hasTemplate(namespaceId)) autoRun.markRun(currentFormulaRunKey(session.query(), datasource));
+  }
+
   async function selectDerivedVersion(definition: BayouDerivedDefinitionMetadata, version: BayouDerivedVersion) {
     const origin = session.query();
     const matchesSelection = () => !codeActive.current && live.current.datasource === datasource && codeDraftTargetKey(session.query()) === targetKey
@@ -1763,12 +1771,20 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     patch({ version, ...reconcileDerivedShape(origin, shape, value => datasource.resolveTemplate(value), target => datasource.applyTemplateVariables(target)) }, true, shape);
   }
 
-  return h("div", null, templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null, h(BayouQLEditor, {
+  const codeNamespaceUnavailable = authoringMode === "code" && target.namespaceId !== undefined
+    && !state.namespacesLoading && !state.namespacesError && !state.definitionsLoading && !state.definitionsError
+    && !state.namespaces.some(({ id }) => id === scopeContext);
+  return h("div", null,
+    templateError ? h("p", { role: "alert", style: STYLES.warning }, templateError) : null,
+    state.namespaceSelectionError ? h("p", { role: "alert", style: STYLES.warning }, state.namespaceSelectionError) : null,
+    codeNamespaceUnavailable ? h("p", { role: "alert", style: STYLES.warning }, "Saved namespace is unavailable. Choose a readable namespace.") : null,
+    h(BayouQLEditor, {
     target, datasource, variables: templateOptions, templateContext: JSON.stringify([codeDraftTargetKey(resolvedQuery), templateError]),
     catalog: { namespaces: state.namespaces, definitions: state.definitions },
     range: range && { from: range.from.toDate(), to: range.to.toDate() },
     onModeChange: mode => {
       codeActive.current = mode === "code";
+      setAuthoringMode(mode);
       setSelectorError(undefined);
       session.setCatalogDiscoveryMode(codeActive.current ? "metadata-only" : "builder");
       if (codeActive.current) {
@@ -1812,7 +1828,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       autoRunRequested: (key: string) => requestedFormulaRun.current === key,
       isAutoRunCurrent: (key: string) => requestedFormulaRun.current === key
         && datasource === live.current.datasource && key === currentFormulaRunKey(session.query(), datasource),
-      onNamespace: (namespaceId: string) => session.selectNamespace(namespaceId),
+      onNamespace: selectNamespace,
       onRetryNamespaces: () => session.retryNamespaces(),
       onRetryDefinitions: () => session.retryDefinitions(),
       onLoadLabelValues: (label: string, slot?: number) => session.loadLabelValues(label, slot, derivedLabelDiscovery),

@@ -27,6 +27,12 @@ Editors offer dashboard variables alongside discovered choices, allow typed
 template references in value pickers, and use resolved values only to discover
 metadata and validate the current query. Changes in variable selection refresh
 discovery without replacing the saved template or discarding its filters.
+Builder accepts a new namespace variable only if it resolves to a single
+readable namespace UUID. A rejected selection leaves the target unchanged.
+An accepted variable preserves authored sources without running the query;
+explicit literal scope changes instead clear sources and run the cleared target.
+Discovery reports unavailable saved namespaces without clearing their sources
+in either Builder or Code.
 Builder can retain an explicitly chosen, unresolved definition or input
 variable as an incomplete edit. Once the selection resolves in its active
 draft, Builder preserves pins and projection for the same source; a different
