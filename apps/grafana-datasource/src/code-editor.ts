@@ -3,7 +3,7 @@ import type { Diagnostic } from "@codemirror/lint";
 import { BayouCodeInput } from "./code-input";
 import { BAYOUQL_FUNCTIONS, bayouQLCompletion } from "./code-completion";
 import { draftDiscovery, draftTemplateContext, prepareBayouQL, rememberCatalogIdentities, type CodeAuthoringSources } from "./code-authoring";
-import { formatBayouQL, parseBayouQL, type BayouQLCatalog, type BayouQLDiagnostic } from "./dsl";
+import { formatBayouQL, MAX_BAYOUQL_LENGTH, parseBayouQL, type BayouQLCatalog, type BayouQLDiagnostic } from "./dsl";
 import { codeDraftTargetKey, type AppliedCodeCatalog } from "./session";
 import { hasTemplate } from "./templating";
 import type { BayouQuery } from "./types";
@@ -111,6 +111,7 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
   const [discovery, setDiscovery] = React.useState(() => draftDiscovery(datasource));
   const revision = React.useRef(0);
   const pending = React.useRef(false);
+  const sourceIsOverLimit = draft.source.length > MAX_BAYOUQL_LENGTH;
   const parsed = parseBayouQL(draft.source);
   const draftContext = draftTemplateContext(parsed, datasource);
   const templateContext = JSON.stringify([appliedTemplateContext, draftContext]);
@@ -122,7 +123,7 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
   });
   const { from, to } = range ?? fallbackRange;
   const completionKey = JSON.stringify([appliedTemplateContext,
-    parsed.ok ? draftContext : draftTemplateContext(parsed, datasource, draft.source),
+    parsed.ok || sourceIsOverLimit ? draftContext : draftTemplateContext(parsed, datasource, draft.source),
     variables.map(({ value, label }) => [value, label]), from.getTime(), to.getTime()]);
   const generation = React.useRef({ key: completionKey, discovery, datasource });
   if (generation.current.key !== completionKey || generation.current.discovery !== discovery || generation.current.datasource !== datasource) {
@@ -135,7 +136,7 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
     else setActionErrors(null);
   }, [templateContext]);
   React.useLayoutEffect(() => {
-    if (!draft.source.trim()) return;
+    if (!sourceIsOverLimit && !draft.source.trim()) return;
     if (!parsed.ok) { setChecked({ source: draft.source, items: parsed.diagnostics, discovery, templateContext }); return; }
     let cancelled = false;
     const timer = setTimeout(() => {
@@ -190,8 +191,9 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
     }
   }
 
+  const currentCheck = checked?.source === draft.source && checked.discovery === discovery && checked.templateContext === templateContext ? checked : null;
   const items = actionErrors?.source === draft.source && actionErrors.templateContext === templateContext ? actionErrors.items
-    : checked?.source === draft.source && checked.discovery === discovery && checked.templateContext === templateContext ? checked.items : [];
+    : currentCheck?.items ?? [];
   const diagnostics = items.length === 0 ? emptyDiagnostics : items.map(({ span, message }): Diagnostic => {
     const from = Math.min(span.start, draft.source.length);
     return { from, to: Math.min(Math.max(from, span.end), draft.source.length), severity: "error", message };
@@ -220,7 +222,8 @@ function CodeDraft({ draft, setDraft, reset, onApplied, datasource, variables, t
         setDraft(current => current?.editorGeneration === draft.editorGeneration && !current.conflict ? { ...current, source } : current);
       } }),
     items.length ? h("div", { role: "status" }, ...items.map(({ span, message }, index) =>
-      h("p", { key: index, style: { margin: 0 } }, `Line ${draft.source.slice(0, span.start).split("\n").length}: ${message}`))) : null,
+      h("p", { key: index, style: { margin: 0 } }, `Line ${draft.source.slice(0, span.start).split("\n").length}: ${message}`)))
+      : currentCheck && !busy ? h("span", { role: "status" }, "BayouQL draft is valid.") : null,
     h("div", { style: row },
       button("Apply & Run", () => { void act("apply"); }, { disabled: busy, title: "Ctrl+Enter or Cmd+Enter", "aria-keyshortcuts": "Control+Enter Meta+Enter" }),
       button("Format", () => { void act("format"); }, { disabled: busy || !draft.source.trim() }),

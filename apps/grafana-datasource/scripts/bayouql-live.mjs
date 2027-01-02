@@ -1,6 +1,7 @@
 /** Optional browser leg of alerting-live.mjs. Returns the persisted Code-authored target for scheduled evaluation. */
 import { chromium, expect } from "../../web/node_modules/@playwright/test/index.mjs";
 import { queryProxyPath } from "../src/contract.ts";
+import { MAX_BAYOUQL_LENGTH } from "../src/dsl/index.ts";
 
 async function checkResult(request, http, kind, values) {
   const body = request.postDataJSON();
@@ -55,16 +56,20 @@ export async function checkBayouQL({ api, origin, target, httpUid }) {
         await editor.press("ControlOrMeta+a");
         await page.keyboard.insertText(text);
       };
+      const oversized = Array.from({ length: 4000 }, (_, i) => `$variable${i}`).join(" ");
+      await replaceText(oversized);
+      await expect(page.getByText(`Line 1: Query holds at most ${MAX_BAYOUQL_LENGTH} characters`)).toBeVisible();
       await replaceText(before.replace("sum()", "invalid()"));
       await expect(page.getByText(/^Line \d+: Expected .*count/)).toBeVisible();
       await button("Apply & Run").click();
       await expect(button("Apply & Run")).toBeEnabled();
       await expect(page.getByText(/Unapplied changes/)).toBeVisible();
-      // Give Grafana time to dispatch an unintended run before trying the valid draft.
-      await page.waitForTimeout(500);
+      expect(posts).toHaveLength(initialCount);
+      const validDraft = page.getByRole("status").filter({ hasText: "BayouQL draft is valid." });
+      await expect(validDraft).toHaveCount(0);
       await replaceText(before.replace("sum()", "last()"));
-      // A valid draft must also stay unapplied after debounced validation.
-      await page.waitForTimeout(500);
+      // Wait for the actual lint result; metadata may be cached or slow.
+      await expect(validDraft).toBeVisible();
       expect(posts).toHaveLength(initialCount);
       await button("Apply & Run").click();
       await expect.poll(() => posts.length).toBeGreaterThan(initialCount);

@@ -3,6 +3,8 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 
 import { codeDraftTargetKey, EditorSession, labelDiscoveryKey, type EditorSessionHost } from "../src/session";
+import { BayouTemplating } from "../src/templating";
+import { templateService } from "./template-service";
 import type { BayouDefinitionMetadata, BayouMetricDefinitionMetadata, BayouNamespaceSummary, BayouQuery } from "../src/types";
 
 const defaultNamespace: BayouNamespaceSummary = { id: "namespace-default", name: "default", isDefault: true };
@@ -401,6 +403,44 @@ test("changing a parent variable invalidates label suggestions even when saved t
   expect(session.snapshot().labelValues.get(labelDiscoveryKey(query, "host"))).toEqual(["eu"]);
 });
 
+test("label discovery invalidates on resolved predicates and offsets despite unresolved chart grouping", async () => {
+  const definition = metric(defaultNamespace.id, "metric");
+  const variables = { region: ["us"], offset: "1h", label: "host" };
+  const templating = new BayouTemplating(templateService(variables));
+  const query: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: definition.definitionId,
+    offsetSeconds: "$offset", aggregations: [{ kind: "sum", groupBy: ["$unresolved"] }],
+    filters: [{ label: "region", op: "in", values: ["$region"] }, { label: "$label", op: "in", values: [] }] };
+  const requests: Array<{ label: string; offset?: number | string; filters?: BayouQuery["filters"] }> = [];
+  const session = new EditorSession({
+    datasource: {
+      getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [definition],
+      resolveTemplate: value => templating.scalar(value), applyTemplateVariables: target => templating.query(target),
+      getLabelValues: async (target, label) => {
+        const resolvedLabel = templating.scalar(label);
+        const { offsetSeconds, filters } = templating.query({ ...target, aggregations: undefined, timeMode: "range",
+          filters: target.filters?.filter(filter => templating.scalar(filter.label) !== resolvedLabel) });
+        requests.push({ label: resolvedLabel, offset: offsetSeconds, filters });
+        return filters?.flatMap(filter => filter.values) ?? [];
+      },
+    }, query: () => query, range: () => ({ from: new Date(0), to: new Date(60_000) }), commit: () => {}, changed: () => {},
+  });
+  expect(() => templating.query(query)).toThrow("$unresolved");
+  await session.start();
+  session.refreshLabelValues(); await settle();
+  const hostKey = labelDiscoveryKey(query, "$label");
+  expect(session.snapshot().labelValues.get(hostKey)).toEqual(["us"]);
+  variables.region = ["eu", "apac"];
+  session.refreshLabelValues(); await settle();
+  expect(session.snapshot().labelValues.get(hostKey)).toEqual(["eu", "apac"]);
+  variables.offset = "2h";
+  session.refreshLabelValues(); await settle();
+  expect(requests.filter(({ label }) => label === "host")).toEqual([
+    { label: "host", offset: 3600, filters: [{ label: "region", op: "in", values: ["us"] }] },
+    { label: "host", offset: 3600, filters: [{ label: "region", op: "in", values: ["eu", "apac"] }] },
+    { label: "host", offset: 7200, filters: [{ label: "region", op: "in", values: ["eu", "apac"] }] },
+  ]);
+});
+
 test("an unavailable variable selection invalidates catalog requests already in flight", async () => {
   let namespace = defaultNamespace.id;
   const query: BayouQuery = { refId: "A", namespaceId: "$namespace", definitionId: "$metric" };
@@ -559,6 +599,46 @@ test("applyCodeTarget accepts a same-refId host replacement rather than treating
   expect(session.applyCodeTarget(authored, catalog, origin, datasource)).toBeUndefined();
   expect(session.applyCodeTarget(authored, catalog, codeDraftTargetKey(replacement), { ...datasource })).toBeUndefined();
   expect(commits).toEqual([authored]);
+});
+
+test("a normalized Code acknowledgement retains draft ownership and the next apply preserves Grafana fields", () => {
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
+  const datasource = { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [], getLabelValues: async () => [] };
+  const commits: BayouQuery[] = [];
+  const session = new EditorSession({ datasource, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    changed: () => {}, commit: next => commits.push(next) });
+  const catalog = { namespaceId: defaultNamespace.id, namespaces: [defaultNamespace], definitions: [] };
+  const applied = session.applyCodeTarget({ ...target, aggregations: [{ kind: "avg" }] }, catalog, codeDraftTargetKey(target), datasource)!;
+  // A second draft starts from the local commit before Grafana adds defaults.
+  const draftOrigin = codeDraftTargetKey(applied);
+  const acknowledgement = { ...applied, hide: false, sourceKind: "metric" as const, datasource: { uid: "bayou" },
+    timeMode: "series" as const, version: { mode: "current" as const }, aggregations: [{ kind: "avg" as const, groupBy: [] }] };
+  session.synchronizeQuery(acknowledgement);
+  expect(codeDraftTargetKey(session.query())).toBe(draftOrigin);
+  const next = session.applyCodeTarget({ ...applied, aggregations: [{ kind: "last" }] }, catalog, draftOrigin, datasource);
+  expect(next).toMatchObject({ refId: "A", hide: false, datasource: acknowledgement.datasource, aggregations: [{ kind: "last" }] });
+  expect(commits).toHaveLength(2);
+});
+
+test("the first Builder edit after acknowledgement ignores stale props until the next target is acknowledged", () => {
+  let prop: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, aggregations: [{ kind: "sum" }] };
+  const datasource = { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [], getLabelValues: async () => [] };
+  const commits: BayouQuery[] = [];
+  const session = new EditorSession({ datasource, query: () => prop, range: () => ({ from: new Date(0), to: new Date(1) }),
+    changed: () => {}, commit: next => commits.push(next) });
+  session.patchTarget({ aggregations: [{ kind: "avg" }] });
+  prop = { ...commits[0]!, hide: false };
+  session.synchronizeQuery(prop);
+  expect(session.query()).toBe(prop);
+  session.patchTarget({ bucketSeconds: 120 });
+  session.synchronizeQuery({ ...prop });
+  session.patchTarget({ offsetSeconds: 3600 });
+  session.synchronizeQuery(commits[1]!);
+  expect(session.query()).toMatchObject({ bucketSeconds: 120, offsetSeconds: 3600 });
+  expect(commits[2]).toMatchObject({ bucketSeconds: 120, offsetSeconds: 3600 });
+  const replacement = { ...prop, definitionId: "replacement" };
+  session.synchronizeQuery(replacement);
+  expect(session.query()).toBe(replacement);
 });
 
 test("superseded Code and Builder echoes do not replace the latest local target before acknowledgement", () => {

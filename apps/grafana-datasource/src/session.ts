@@ -175,17 +175,11 @@ function codeTargetFields(target: BayouQuery): ReadonlyArray<keyof BayouQuery> {
   return [...chart, ...CATALOG_TARGET_FIELDS, ...(target.sourceKind === "derived_metric" ? ["ranking"] as const : [])];
 }
 
-export function codeDraftTargetKey(target: BayouQuery): string {
-  // Grafana may rebuild objects with a different field order when acknowledging a change.
-  return JSON.stringify(target, (_key, value: unknown) =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
-}
-
-function targetEchoKey(query: BayouQuery): string {
-  // Ignore Grafana's delivery metadata and implicit defaults, but keep the
-  // authored query, including unfinished filters and inactive Builder drafts.
-  return codeDraftTargetKey({
+/** Compare authored fields, not Grafana's delivery metadata, field order or implicit defaults. */
+export function codeDraftTargetKey(query: BayouQuery): string {
+  // Keep unfinished filters and inactive Builder drafts: an external edit to
+  // either is still a replacement, even if it would issue the same request.
+  return JSON.stringify({
     refId: query.refId,
     hide: query.hide ?? false,
     namespaceId: query.namespaceId,
@@ -202,7 +196,9 @@ function targetEchoKey(query: BayouQuery): string {
     ranking: query.ranking,
     equation: query.equation,
     analysis: query.analysis,
-  });
+  }, (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
 }
 
 export type AppliedCodeCatalog = {
@@ -258,7 +254,7 @@ export class EditorSession {
     const echo = this.pendingEcho;
     let acknowledged = false;
     if (echo) {
-      const key = targetEchoKey(query);
+      const key = codeDraftTargetKey(query);
       acknowledged = key === echo.latest;
       if (!acknowledged && echo.superseded.has(key)) return;
       this.pendingEcho = undefined;
@@ -279,15 +275,11 @@ export class EditorSession {
     this.commit({ ...this.query(), ...changes }, run);
   }
 
-  private awaitEcho(): void {
-    this.pendingEcho ??= { superseded: new Set([targetEchoKey(this.host.query())]), latest: targetEchoKey(this.query()) };
-  }
-
   private recordCommit(next: BayouQuery): void {
-    if (this.pendingEcho) {
-      this.pendingEcho.superseded.add(this.pendingEcho.latest);
-      this.pendingEcho.latest = targetEchoKey(next);
-    }
+    const latest = codeDraftTargetKey(next);
+    const superseded = this.pendingEcho?.superseded ?? new Set<string>();
+    superseded.add(this.pendingEcho?.latest ?? codeDraftTargetKey(this.currentTarget));
+    this.pendingEcho = { latest, superseded };
     this.currentTarget = next;
   }
 
@@ -305,7 +297,6 @@ export class EditorSession {
     ++this.generation;
     ++this.labelGeneration;
     this.labelContext = "";
-    this.awaitEcho();
     this.catalogScope = catalog.namespaceId;
     this.catalogCanSeed = false;
     this.recordCommit(next);
@@ -447,7 +438,6 @@ export class EditorSession {
     const generation = ++this.generation;
     this.clearSelectionState();
     this.set({ explorer: { open: false, search: "" } });
-    this.awaitEcho();
     this.commit(hasTemplate(namespaceId) ? { ...query, namespaceId } : clearedTarget(query, namespaceId), true);
     if (hasTemplate(namespaceId)) {
       const scope = canonicalSelectorId(this.resolved(namespaceId));
@@ -499,15 +489,40 @@ export class EditorSession {
   /** Keep the Builder effect and the session cache on the same discovery keys. */
   labelDiscoveryContext(): string {
     const query = this.query();
-    let resolved = query;
-    try { resolved = this.host.datasource.applyTemplateVariables?.(query) ?? query; } catch { /* Discovery reports the failure. */ }
-    const resolvedOffset = (value: number | string | undefined) => typeof value === "string" ? this.resolved(value) : value;
     return JSON.stringify(labelRequests(query).map(({ label, slot }) => [
-      labelDiscoveryKey(query, label, slot), labelDiscoveryKey(resolved, this.resolved(label), slot),
-      // Offsets still affect discovery if interpolation of an unrelated field fails.
-      query.sourceKind === "analysis" ? undefined : resolvedOffset(query.offsetSeconds),
-      slot === undefined ? undefined : resolvedOffset(labelDiscoveryTarget(query, slot)?.offsetSeconds),
+      labelDiscoveryKey(query, label, slot), this.resolvedLabelDiscoveryKey(query, label, slot),
     ]));
+  }
+
+  private resolveOffset(value: number | string | undefined): number | undefined {
+    return parseOffsetDuration(typeof value === "string" ? this.resolved(value) : value);
+  }
+
+  private labelDiscoveryOffset(query: BayouQuery, target: BayouQuery, slot?: number): number | undefined {
+    const offset = this.resolveOffset(target.offsetSeconds);
+    if (slot === undefined || query.sourceKind === "analysis") return offset;
+    return (this.resolveOffset(query.offsetSeconds) ?? 0) + (offset ?? 0) || undefined;
+  }
+
+  private resolvedLabelDiscoveryKey(query: BayouQuery, label: string, slot?: number): unknown {
+    const target = labelDiscoveryTarget(query, slot);
+    if (!target) return;
+    const resolvedLabel = this.resolved(label);
+    // Match the datasource's discovery scope, not the chart's: rollups,
+    // grouping, and the edited predicate must not prevent interpolation.
+    try {
+      const narrowed: BayouQuery = {
+        refId: target.refId, namespaceId: target.namespaceId, sourceKind: target.sourceKind,
+        definitionId: target.definitionId, version: target.version, timeMode: "range",
+        offsetSeconds: this.labelDiscoveryOffset(query, target, slot),
+        filters: target.filters?.filter(filter => filter.values.length > 0 && this.resolved(filter.label) !== resolvedLabel),
+      };
+      const resolved = this.host.datasource.applyTemplateVariables?.(narrowed) ?? narrowed;
+      return [resolvedLabel, resolved.namespaceId, resolved.sourceKind, resolved.definitionId, resolved.version, resolved.offsetSeconds, resolved.filters];
+    } catch (cause) {
+      // Discovery reports errors; a later valid context must retry that lookup.
+      return [resolvedLabel, reason(cause, "Could not resolve label discovery.")];
+    }
   }
 
   /** Restored rows load immediately; changing source, filters, or time invalidates discovery. */
@@ -527,8 +542,9 @@ export class EditorSession {
   }
 
   loadLabelValues(label: string, slot?: number): void {
-    const query = labelDiscoveryTarget(this.query(), slot);
-    const key = labelDiscoveryKey(this.query(), label, slot);
+    const current = this.query();
+    const query = labelDiscoveryTarget(current, slot);
+    const key = labelDiscoveryKey(current, label, slot);
     if (!query || !isConfiguredTarget(query) || this.state.loadingLabels.has(key)) return;
     const definition = this.state.definitions.find((item) => item.definitionId === canonicalSelectorId(this.resolved(query.definitionId ?? "")));
     if (!definition) return;
@@ -553,12 +569,9 @@ export class EditorSession {
     const { from, to } = this.host.range();
     const discover = () => {
       try {
-        if (slot !== undefined) {
-          const resolveOffset = (value: number | string | undefined) => parseOffsetDuration(typeof value === "string" ? this.resolved(value) : value) ?? 0;
-          const offsetSeconds = (this.query().sourceKind === "analysis" ? 0 : resolveOffset(this.query().offsetSeconds)) + resolveOffset(query.offsetSeconds);
-          if (offsetSeconds) query.offsetSeconds = offsetSeconds;
-        }
-        return this.host.datasource.getLabelValues(query, label, discovery.valueType, from, to);
+        const offsetSeconds = slot === undefined ? undefined : this.labelDiscoveryOffset(current, query, slot);
+        const target = offsetSeconds === undefined ? query : { ...query, offsetSeconds };
+        return this.host.datasource.getLabelValues(target, label, discovery.valueType, from, to);
       } catch (cause) { return Promise.reject(cause); }
     };
     void discover()
