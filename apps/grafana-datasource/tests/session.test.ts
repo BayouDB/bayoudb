@@ -169,6 +169,42 @@ test("session drops a catalog response from the namespace it left behind", async
   expect(session.query()).toBe(propTarget);
 });
 
+test("an earlier echo of a repeated namespace selection cannot acknowledge the latest selection", async () => {
+  const thirdNamespace = { id: "namespace-third", name: "third", isDefault: false };
+  const target: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "old-metric" };
+  const finalCatalog = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const definition = metric(alternateNamespace.id, "new-metric");
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  let alternateRequests = 0;
+  const session = new EditorSession({
+    datasource: {
+      getNamespaces: async () => [defaultNamespace, alternateNamespace, thirdNamespace],
+      getQueryDefinitions: async id => id === alternateNamespace.id && ++alternateRequests === 2 ? finalCatalog.promise : [],
+      getLabelValues: async () => [],
+    }, query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }), changed: () => {},
+    commit: (next, run) => commits.push({ next, run }),
+  });
+  await session.start();
+  session.selectNamespace(alternateNamespace.id);
+  session.selectNamespace(thirdNamespace.id);
+  session.selectNamespace(alternateNamespace.id);
+  const [first, intermediate, latest] = commits.map(({ next }) => next);
+  expect(first).toEqual(latest);
+  expect(first).not.toBe(latest);
+  for (const stale of [first!, intermediate!]) {
+    session.synchronizeQuery({ ...stale, hide: false });
+    expect(session.query()).toBe(latest);
+  }
+  const acknowledgement = { ...latest!, hide: false };
+  session.synchronizeQuery(acknowledgement);
+  expect(session.query()).toBe(acknowledgement);
+  finalCatalog.resolve([definition]);
+  await settle();
+  expect(session.snapshot().definitions).toEqual([definition]);
+  expect(commits).toHaveLength(4);
+  expect(commits.at(-1)).toMatchObject({ next: { namespaceId: alternateNamespace.id, definitionId: definition.definitionId }, run: true });
+});
+
 test("a same-refId host replacement supersedes a pending namespace transition and its catalog", async () => {
   const replacementNamespace = { id: "namespace-replacement", name: "replacement", isDefault: false };
   const namespaces = [defaultNamespace, alternateNamespace, replacementNamespace];
@@ -827,6 +863,40 @@ test.each(["$ns", "AABBCCDD-0000-0000-0000-000000000000"])("selectNamespace pres
   expect(commits).toEqual([{ next: { ...target, namespaceId: id }, run: false }]);
   expect(discoveries).toBe(1);
   expect(session.snapshot().definitions).toEqual([first, selected]);
+});
+
+test.each(["failed discovery", "newly readable namespace"])("selectNamespace preserves a draft with an equivalent UUID after %s", async scenario => {
+  const namespace = { ...alternateNamespace, id: "aabbccdd-0000-0000-0000-000000000000" };
+  const first = metric(namespace.id, "first-metric");
+  const selected = metric(namespace.id, "selected-metric");
+  const target: BayouQuery = { refId: "A", namespaceId: "$ns", definitionId: selected.definitionId,
+    version: { mode: "number", number: 1 }, filters: [{ label: "region", op: "in", values: ["eu"] }],
+    equation: { expression: "A * 2", inputs: [] }, analysis: { operation: { kind: "trend", output: "line" }, inputs: [] } };
+  const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+  const catalogRequests: string[] = [];
+  let namespaceRequests = 0;
+  let scope = scenario === "failed discovery" ? namespace.id.toUpperCase() : defaultNamespace.id;
+  const session = new EditorSession({ query: () => target, range: () => ({ from: new Date(0), to: new Date(1) }),
+    datasource: {
+      resolveTemplate: value => value === "$ns" ? scope : value,
+      getNamespaces: async () => {
+        if (++namespaceRequests > 1) return [defaultNamespace, namespace];
+        if (scenario === "failed discovery") throw new Error("Discovery unavailable");
+        return [defaultNamespace];
+      },
+      getQueryDefinitions: async id => { catalogRequests.push(id); return id === namespace.id ? [first, selected] : []; },
+      getLabelValues: async () => [],
+    }, changed: () => {}, commit: (next, run) => commits.push({ next, run }) });
+  await session.start();
+  expect(session.snapshot().namespaces).not.toContain(namespace);
+  scope = namespace.id.toUpperCase();
+  session.selectNamespace(namespace.id);
+  await settle();
+  expect(namespaceRequests).toBe(2);
+  expect(catalogRequests.at(-1)).toBe(namespace.id);
+  expect(session.snapshot()).toMatchObject({ definitions: [first, selected], namespacesError: null, definitionsError: null });
+  expect(commits).toEqual([{ next: { ...target, namespaceId: namespace.id }, run: false }]);
+  expect(session.query()).toEqual({ ...target, namespaceId: namespace.id });
 });
 
 test("selectNamespace refreshes visibility before seeding a newly readable literal UUID", async () => {

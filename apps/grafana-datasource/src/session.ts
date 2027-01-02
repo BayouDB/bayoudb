@@ -245,7 +245,7 @@ export class EditorSession {
   private labelContext = "";
   private currentTarget: BayouQuery;
   private deliveredTarget: BayouQuery;
-  private pendingEcho: { superseded: Set<string>; latest: string } | undefined;
+  private pendingEcho: { base: string; commits: string[]; nextIndex: number } | undefined;
   private datasource: EditorSessionSources;
   private catalogScope: string | undefined;
   // Discovery may outlive its initiating target. Keep metadata, but do not
@@ -274,15 +274,24 @@ export class EditorSession {
       // returned to the same authored fields as the last delivered prop.
       return;
     }
+    this.deliveredTarget = query;
     const key = codeDraftTargetKey(query);
     const echo = this.pendingEcho;
-    if (echo && key !== echo.latest && echo.superseded.has(key)) return;
-    // A normalized copy of the pre-edit prop can look like an acknowledgement
-    // when local edits round-trip. Keep ignoring their intermediate targets.
-    if (!echo || key !== echo.latest || key !== codeDraftTargetKey(this.deliveredTarget)) this.pendingEcho = undefined;
+    if (echo) {
+      // Copies of the pre-edit prop cannot acknowledge a round trip. For
+      // local commits, match the earliest outstanding occurrence: delivery
+      // can skip commits, but identical targets do not identify a later one.
+      if (key === echo.base) return;
+      const index = echo.commits.indexOf(key, echo.nextIndex);
+      if (index !== -1 && index < echo.commits.length - 1) {
+        echo.nextIndex = index + 1;
+        return;
+      }
+      if (index === -1 && echo.commits.includes(key)) return;
+      this.pendingEcho = undefined;
+    }
     if (this.catalogScope !== undefined && (query.refId !== this.currentTarget.refId
       || query.namespaceId !== this.currentTarget.namespaceId)) this.invalidateCatalog();
-    this.deliveredTarget = query;
     this.updateTarget(query, key);
   }
 
@@ -304,11 +313,10 @@ export class EditorSession {
   }
 
   private recordCommit(next: BayouQuery): void {
-    const latest = codeDraftTargetKey(next);
-    const superseded = this.pendingEcho?.superseded ?? new Set<string>();
-    superseded.add(this.pendingEcho?.latest ?? codeDraftTargetKey(this.currentTarget));
-    this.pendingEcho = { latest, superseded };
-    this.updateTarget(next, latest);
+    const key = codeDraftTargetKey(next);
+    const echo = this.pendingEcho ??= { base: codeDraftTargetKey(this.currentTarget), commits: [], nextIndex: 0 };
+    echo.commits.push(key);
+    this.updateTarget(next, key);
   }
 
   /** A validated Code target replaces its active fields only on the target it was authored against. */
@@ -482,8 +490,9 @@ export class EditorSession {
     if (query.namespaceId === namespaceId) return;
     const scope = canonicalSelectorId(this.resolved(namespaceId));
     const previous = query.namespaceId === undefined ? undefined : canonicalSelectorId(this.resolved(query.namespaceId));
-    if (scope === previous && this.state.namespaces.some(({ id }) => id === scope)) {
+    if (scope === previous) {
       this.commit({ ...query, namespaceId }, false);
+      if (!this.state.namespaces.some(({ id }) => id === scope)) this.retryDefinitions();
       return;
     }
     const generation = ++this.generation;
