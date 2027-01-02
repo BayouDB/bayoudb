@@ -12,7 +12,7 @@ import { labelDiscoveryKey } from "../src/session";
 import { BayouTemplating } from "../src/templating";
 import { templateService } from "./template-service";
 
-import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouDerivedVersionMetadata, BayouQuery } from "../src/types";
+import type { BayouDefinitionMetadata, BayouDerivedDefinitionMetadata, BayouDerivedVersionMetadata, BayouNamespaceSummary, BayouQuery } from "../src/types";
 
 type ElementNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 // Hook state is separate across the authoring-mode boundaries. CodeMirror and
@@ -1586,6 +1586,27 @@ async function targetEditor(query: BayouQuery, overrides: Partial<Parameters<typ
   await Bun.sleep(0);
   return { props, commits, runs, redraw, close: () => { draft?.hooks.unmount(); formula?.unmount(); author.unmount(); root.unmount(); } };
 }
+
+test.each(["namespaces", "definitions"] as const)("QueryEditor does not seed or run after unmount during %s discovery", async stage => {
+  const namespace: BayouNamespaceSummary = { id: baseQuery.namespaceId!, name: "Production", isDefault: true };
+  const namespaces = Promise.withResolvers<BayouNamespaceSummary[]>();
+  const catalog = Promise.withResolvers<BayouDefinitionMetadata[]>();
+  const getQueryDefinitions = mock(() => catalog.promise);
+  const editor = await targetEditor({ refId: "A" }, { getNamespaces: () => namespaces.promise, getQueryDefinitions });
+  if (stage === "definitions") {
+    namespaces.resolve([namespace]);
+    await Bun.sleep(0);
+    expect(getQueryDefinitions).toHaveBeenCalledWith(namespace.id);
+    expect(editor.commits).toEqual([{ refId: "A", namespaceId: namespace.id }]);
+  }
+  editor.close();
+  namespaces.resolve([namespace]);
+  catalog.resolve(definitions);
+  await Bun.sleep(0);
+  expect(getQueryDefinitions).toHaveBeenCalledTimes(stage === "definitions" ? 1 : 0);
+  expect(editor.commits).toEqual(stage === "definitions" ? [{ refId: "A", namespaceId: namespace.id }] : []);
+  expect(editor.runs).toEqual([]);
+});
 
 test("Builder discovers filter values using the selected derived version, not the saved chart mode", async () => {
   const pending = Promise.withResolvers<BayouDerivedVersionMetadata[]>();

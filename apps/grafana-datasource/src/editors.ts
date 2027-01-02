@@ -1639,7 +1639,10 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
   const scopeContext = resolveTemplate(target.namespaceId ?? "");
   const codeActive = React.useRef(false);
   const [authoringMode, setAuthoringMode] = React.useState<"builder" | "code">("builder");
-  React.useEffect(() => { void session.start(); }, [datasource, session]);
+  React.useEffect(() => {
+    void session.start();
+    return () => session.stop();
+  }, [datasource, session]);
   React.useEffect(() => { session.refreshScope(); }, [target, scopeContext, session]);
 
   const resolveDefinition = (query: BayouQuery, definitions = session.snapshot().definitions) => {

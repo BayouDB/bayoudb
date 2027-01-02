@@ -116,6 +116,7 @@ function clearedTarget(query: BayouQuery, namespaceId: string): BayouQuery {
   const target = { ...query, namespaceId };
   delete target.definitionId;
   delete target.sourceKind;
+  delete target.catalogSourceKind;
   delete target.version;
   delete target.bucketSeconds;
   delete target.aggregations;
@@ -182,6 +183,7 @@ export function codeDraftTargetKey(query: BayouQuery): string {
     hide: query.hide ?? false,
     namespaceId: query.namespaceId,
     sourceKind: query.sourceKind ?? "metric",
+    catalogSourceKind: query.catalogSourceKind,
     definitionId: query.definitionId,
     version: query.version ?? { mode: "current" },
     timeMode: query.timeMode ?? "series",
@@ -228,6 +230,7 @@ export class EditorSession {
   private readonly host: EditorSessionHost;
   private state: EditorSessionState = INITIAL_SESSION_STATE;
   private generation = 0;
+  private namespaceVisibilityRequest = 0;
   private labelGeneration = 0;
   private labelContext = "";
   private deliveredTarget: BayouQuery;
@@ -330,7 +333,15 @@ export class EditorSession {
   /** A validated Code target replaces its active fields only on the target it was authored against. */
   applyCodeTarget(compiled: BayouQuery, catalog: AppliedCodeCatalog, originKey: string, datasource: EditorSessionSources): BayouQuery | undefined {
     if (this.host.datasource !== datasource || codeDraftTargetKey(this.query()) !== originKey) return;
-    const next = { ...this.query() };
+    const previous = this.query();
+    const next = { ...previous };
+    if (compiled.sourceKind === "inline_equation" || compiled.sourceKind === "analysis") {
+      if (previous.sourceKind !== "inline_equation" && previous.sourceKind !== "analysis") {
+        next.catalogSourceKind = previous.sourceKind ?? "metric";
+      }
+    } else {
+      delete next.catalogSourceKind;
+    }
     // Preserve untyped Grafana fields and other Builder drafts, but do not keep
     // an active option just because Code omitted it (e.g. Auto vs old rollup).
     const replace = <K extends keyof BayouQuery>(field: K) => {
@@ -422,6 +433,11 @@ export class EditorSession {
     return this.discoverNamespaces();
   }
 
+  /** Drop pending discovery and its permission to seed when the editor stops. */
+  stop(): void {
+    this.invalidateCatalog();
+  }
+
   private async discoverNamespaces(): Promise<void> {
     const generation = ++this.generation;
     this.catalogScope = undefined;
@@ -488,6 +504,24 @@ export class EditorSession {
     void this.refreshScopeCatalog(scope, generation);
   }
 
+  /** Refresh the picker only: a rejected choice must be explicitly selected again. */
+  private async refreshNamespaceVisibility(): Promise<void> {
+    if (this.state.namespacesLoading) return; // Discovery is already refreshing the list.
+    const generation = this.generation;
+    const request = ++this.namespaceVisibilityRequest;
+    const origin = codeDraftTargetKey(this.query());
+    const datasource = this.host.datasource;
+    let namespaces: BayouNamespaceSummary[];
+    try { namespaces = await datasource.getNamespaces(); }
+    catch { return; } // Keep the current catalog and the selection error.
+    if (generation !== this.generation || request !== this.namespaceVisibilityRequest
+      || datasource !== this.host.datasource || origin !== codeDraftTargetKey(this.query())) return;
+    // A scope previously known to be unavailable has not loaded a catalog.
+    if (!this.state.definitionsLoading && namespaces.some(({ id }) => id === this.catalogScope)
+      && !this.state.namespaces.some(({ id }) => id === this.catalogScope)) this.catalogScope = undefined;
+    this.set({ namespaces, namespacesError: null });
+  }
+
   /** Literal scope changes clear and run; variable choices preserve sources without running them. */
   selectNamespace(namespaceId: string): boolean {
     const query = this.query();
@@ -496,9 +530,16 @@ export class EditorSession {
       return false;
     }
     const variable = hasTemplate(namespaceId);
-    const scope = canonicalSelectorId(this.resolved(namespaceId));
-    if (variable && (!isSelectorUuid(scope) || !this.state.namespaces.some(({ id }) => id === scope))) {
-      this.set({ namespaceSelectionError: `Namespace variable ${namespaceId} must resolve to one readable namespace UUID. Choose a readable namespace or change the variable's selection.` });
+    const scope = canonicalSelectorId(variable ? this.resolved(namespaceId) : namespaceId);
+    const valid = isSelectorUuid(scope);
+    const readable = valid && this.state.namespaces.some(({ id }) => id === scope);
+    if (!readable) {
+      const namespaceSelectionError = variable
+        ? `Namespace variable ${namespaceId} must resolve to one readable namespace UUID. Choose a readable namespace or change the variable's selection.`
+        : valid ? "Namespace is not in the readable list. Choose a readable namespace, or reselect it after the list refreshes."
+          : "Enter a valid namespace UUID or dashboard variable.";
+      this.set({ namespaceSelectionError });
+      if (!variable && valid) void this.refreshNamespaceVisibility();
       return false;
     }
     if (this.state.namespaceSelectionError) this.set({ namespaceSelectionError: null });
@@ -506,7 +547,7 @@ export class EditorSession {
     if (scope === previous) {
       const ownsSeed = this.catalogSeed?.scope === scope && this.catalogSeed.key === codeDraftTargetKey(query);
       this.commit({ ...query, namespaceId }, false, ownsSeed ? scope : undefined);
-      if (!this.state.namespaces.some(({ id }) => id === scope)) this.retryDefinitions();
+      if (this.catalogScope !== scope) this.retryDefinitions();
       return true;
     }
     const generation = ++this.generation;
