@@ -16,11 +16,13 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
+	"google.golang.org/grpc"
 )
 
 const maxResponseBytes = 8 * 1024 * 1024
 
 type Datasource struct {
+	conn              *grpc.ClientConn
 	origin            string
 	key               string
 	excludeInProgress bool
@@ -35,6 +37,7 @@ var (
 
 func New(_ context.Context, settings backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
 	var options struct {
+		GRPCURL           string `json:"grpcUrl"`
 		APIURL            string `json:"apiUrl"`
 		ExcludeInProgress bool   `json:"excludeInProgress"`
 	}
@@ -50,10 +53,22 @@ func New(_ context.Context, settings backend.DataSourceInstanceSettings) (instan
 	if key == "" {
 		return nil, errors.New("BayouDB query key is required")
 	}
-	return &Datasource{origin: (&url.URL{Scheme: origin.Scheme, Host: origin.Host}).String(), key: key, excludeInProgress: options.ExcludeInProgress,
+	var conn *grpc.ClientConn
+	if options.GRPCURL != "" {
+		conn, err = dialQuery(options.GRPCURL)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Datasource{conn: conn, origin: (&url.URL{Scheme: origin.Scheme, Host: origin.Host}).String(), key: key, excludeInProgress: options.ExcludeInProgress,
 		client: &http.Client{Timeout: 30 * time.Second, Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
-func (d *Datasource) Dispose() { d.client.CloseIdleConnections() }
+func (d *Datasource) Dispose() {
+	d.client.CloseIdleConnections()
+	if d.conn != nil {
+		d.conn.Close()
+	}
+}
 
 func (d *Datasource) call(ctx context.Context, path string, body []byte) ([]byte, error) {
 	method := http.MethodGet
@@ -122,6 +137,9 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 	if err == nil && (json.Unmarshal(content, &metadata) != nil || metadata.Namespaces == nil) {
 		err = errors.New("invalid BayouDB metadata response")
 	}
+	if err == nil && d.conn != nil {
+		err = d.grpcHealth(ctx)
+	}
 	if err != nil {
 		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: err.Error()}, nil
 	}
@@ -140,6 +158,9 @@ func (d *Datasource) QueryData(ctx context.Context, request *backend.QueryDataRe
 	return response, nil
 }
 func (d *Datasource) query(ctx context.Context, query backend.DataQuery) (data.Frames, error) {
+	if d.conn != nil {
+		return d.evaluate(ctx, query)
+	}
 	// Bounds and RefID come from Grafana's envelope, never a saved dashboard range.
 	var model map[string]json.RawMessage
 	if json.Unmarshal(query.JSON, &model) != nil || model == nil {
@@ -177,11 +198,14 @@ func (d *Datasource) query(ctx context.Context, query backend.DataQuery) (data.F
 }
 
 type wireField struct {
-	Name   string            `json:"name"`
-	Type   string            `json:"type"`
-	Values json.RawMessage   `json:"values"`
-	Labels map[string]string `json:"labels"`
-	Config struct {
+	// Typed gRPC fields share frame validation with the HTTP JSON decoder.
+	millis  []*int64
+	numbers []*float64
+	Name    string            `json:"name"`
+	Type    string            `json:"type"`
+	Values  json.RawMessage   `json:"values"`
+	Labels  map[string]string `json:"labels"`
+	Config  struct {
 		DisplayName string `json:"displayName"`
 		Unit        string `json:"unit"`
 	} `json:"config"`
@@ -218,8 +242,8 @@ func (w wireFrame) frame(refID string) (*data.Frame, error) {
 			}
 			// The adapter emits integer epoch milliseconds. Decode them without
 			// rounding through float64, before checking the emitted time order.
-			var millis []*int64
-			if json.Unmarshal(field.Values, &millis) != nil {
+			millis := field.millis
+			if millis == nil && json.Unmarshal(field.Values, &millis) != nil {
 				return nil, errors.New("invalid BayouDB timestamp")
 			}
 			if len(millis) != w.Length {
@@ -237,8 +261,8 @@ func (w wireFrame) frame(refID string) (*data.Frame, error) {
 			if index != len(w.Fields)-1 {
 				return nil, errors.New("invalid BayouDB number field")
 			}
-			var values []*float64
-			if json.Unmarshal(field.Values, &values) != nil {
+			values := field.numbers
+			if values == nil && json.Unmarshal(field.Values, &values) != nil {
 				return nil, errors.New("invalid BayouDB point")
 			}
 			if len(values) != w.Length {

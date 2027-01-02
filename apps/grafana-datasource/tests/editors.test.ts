@@ -770,6 +770,7 @@ test("datasource settings expose an editable API origin without disturbing crede
   });
 
   expect(text(tree)).toContain("BayouDB API origin");
+  expect(elements(tree, "input").find(element => element.props.type === "password")?.props.value).toBe("unchanged");
   const origin = elements(tree, "input").find((element) => element.props.type === "url");
   expect(origin?.props.value).toBe("http://host.docker.internal:3100");
   (origin?.props.onChange as (event: { target: { value: string } }) => void)({

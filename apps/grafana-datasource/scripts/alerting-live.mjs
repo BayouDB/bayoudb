@@ -7,6 +7,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { expect } from "bun:test";
+import { rpcRequest, rpcResponse } from "../src/grpc.ts";
+import { buildAnalysisApiRequest } from "../src/analysis.ts";
+import { buildEquationApiRequest } from "../src/equation.ts";
+import { buildApiRequest } from "../src/contract.ts";
 import { FullStackFixture } from "../../web/integration/full-stack-fixture.ts";
 const root = path.resolve(import.meta.dirname, "../../..");
 const home = process.env.GRAFANA_HOME;
@@ -42,6 +46,7 @@ async function until(check, label, timeout = 60_000) {
 try {
   console.log("Starting isolated BayouDB fixture");
   fixture = await FullStackFixture.start();
+  const grpcUrl = "http://" + await fixture.startQueryGrpc();
   const cookie = await fixture.login();
   const namespaceId = await fixture.defaultNamespaceId(cookie);
   const key = await fixture.mutate(cookie, "/api/control/query-keys", { name: "Grafana alerting acceptance" });
@@ -52,6 +57,7 @@ try {
   const insert = async (value, age) => fixture.clickhouse(`INSERT INTO metrics_ingest (tenant_id, metric_id, bucket_ts, event_ts, granularity_s, label_hash, labels, value) VALUES
     ('default','${metric.metricId}',toStartOfInterval(now() - INTERVAL ${age} SECOND, INTERVAL 30 SECOND),now() - INTERVAL ${age} SECOND,30,11,map('region','us'),${value}),
     ('default','${metric.metricId}',toStartOfInterval(now() - INTERVAL ${age} SECOND, INTERVAL 30 SECOND),now() - INTERVAL ${age} SECOND,30,12,map('region','eu'),5)`, fixture.clickhouseDatabase);
+  await insert(20, 150);
   await insert(20, 120);
   await insert(20, 90);
   for (const section of ["dashboards", "datasources", "plugins", "alerting"]) await mkdir(path.join(directory, "provisioning", section), { recursive: true });
@@ -69,11 +75,23 @@ try {
   const health = await api("/api/health", undefined, "GET");
   expect(health.version).toBe("12.4.6");
   const uid = "bayou-alerting-acceptance";
-  await api("/api/datasources", { name: "Bayou alerting acceptance", uid, type: "bayoudb-datasource", access: "proxy", jsonData: { apiUrl: fixture.controlOrigin }, secureJsonData: { queryKey: key.key } });
+  await api("/api/datasources", { name: "Bayou alerting acceptance", uid, type: "bayoudb-datasource", access: "proxy", jsonData: { apiUrl: fixture.controlOrigin, grpcUrl }, secureJsonData: { queryKey: key.key } });
   expect(JSON.stringify(await api(`/api/datasources/uid/${uid}`, undefined, "GET"))).not.toContain(key.key);
   expect((await api(`/api/datasources/uid/${uid}/health`, undefined, "GET")).status).toBe("OK");
   checks.push("native backend loads; encrypted credential; authenticated backend health");
   const target = { refId: "A", datasource: { type: "bayoudb-datasource", uid }, namespaceId, definitionId: metric.definitionId, timeMode: "range", aggregations: [{ kind: "last", groupBy: ["region"] }] };
+  const from = new Date(Date.now() - 600_000), to = new Date();
+  const panelValues = async (path, request) => {
+    const events = await api(`/api/datasources/uid/${uid}/resources/${path}`, rpcRequest(request));
+    return rpcResponse(request, events).series.map(series => series.points[0].value).sort((a,b) => a-b);
+  };
+  expect(await panelValues("query", buildApiRequest(target, target.aggregations[0], from, to))).toEqual([5, 20]);
+  const input = { slot: 0, definitionId: metric.definitionId, version: 1, aggregation: { kind: "last" }, groupBy: ["region"], filters: [] };
+  const equation = { expression: "A * 2", inputs: [input] };
+  expect(await panelValues("equation", buildEquationApiRequest({ ...target, equation }, from, to))).toEqual([10, 40]);
+  const analysis = { operation: { kind: "trend", output: "slope" }, inputs: [input] };
+  expect(await panelValues("analysis", buildAnalysisApiRequest({ ...target, timeMode: "series", analysis }, from, to))).toEqual([0, 0]);
+  checks.push("gRPC panel resources for metrics, equations and analyses");
   const query = async model => (await api("/api/ds/query", { from: String(Date.now() - 600_000), to: String(Date.now()), queries: [{ ...model, maxDataPoints: 1, intervalMs: 1000 }] })).results.A;
   const values = result => result.frames.map(frame => frame.data.values.at(-1)[0]);
   const initial = await query(target);
@@ -82,7 +100,7 @@ try {
   const percentiles = await query({ ...target, aggregations: [{ kind: "sum" }, { kind: "percentiles", values: [0.5, 0.99] }] });
   expect(percentiles.frames).toHaveLength(3);
   expect(new Set(percentiles.frames.map(frame => JSON.stringify(frame.schema.fields.at(-1).labels))).size).toBe(3);
-  const formula = await query({ ...target, sourceKind: "inline_equation", equation: { expression: "A * 2", inputs: [{ slot: 0, definitionId: metric.definitionId, version: 1, aggregation: { kind: "last" }, groupBy: ["region"], filters: [] }] } });
+  const formula = await query({ ...target, sourceKind: "inline_equation", equation });
   expect(values(formula).sort((a,b)=>a-b)).toEqual([10, 40]);
   const dimensionId = "33333333-3333-4333-8333-333333333333";
   const saved = await fixture.mutate(cookie, "/api/control/derived", { namespaceId, name: "alerting_saved_equation", enabled: true, description: null, outputUnit: null, driverSlot: 0,
@@ -94,7 +112,7 @@ try {
   expect(values(await query({ ...target, definitionId: saved.definitionId, sourceKind: "derived_metric", groupBy: ["region"] })).sort((a,b)=>a-b)).toEqual([10, 40]);
   const fullSeries = await query({ ...target, timeMode: "series", sampling: "auto", aggregations: [{ kind: "sum", groupBy: ["region"] }] });
   expect(fullSeries.frames[0].schema.fields[0].type).toBe("time");
-  expect(fullSeries.frames[0].data.values[0]).toHaveLength(2);
+  expect(fullSeries.frames[0].data.values[0]).toHaveLength(3);
   checks.push("range values; unique function/percentile labels; formula and saved-equation values; unsampled time series");
   console.log("Backend query checks passed; testing scheduled alert");
   await api("/api/folders", { uid: "alerting-acceptance", title: "Alerting acceptance" });
@@ -125,7 +143,7 @@ try {
   expect(revocation.status).toBe(200);
   const revoked = await fetch(`${origin}/api/ds/query`, { method: "POST", headers, body: JSON.stringify({ from: String(Date.now()-600_000), to: String(Date.now()), queries: [target] }) });
   const revokedBody = await revoked.json();
-  expect(revokedBody.results.A.error).toContain("401");
+  expect(revokedBody.results.A.error).toContain("Unauthenticated");
   checks.push("empty selection is No Data; revoked credential is Error");
   await mkdir(path.dirname(evidence), { recursive: true });
   await writeFile(evidence, JSON.stringify({ passed: true, grafanaVersion: health.version, checks, notifications: notifications.map(n => ({ status: n.status, alerts: n.alerts.map(a => ({ status: a.status, region: a.labels.region })) })) }, null, 2));

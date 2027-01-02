@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "build": "bun run scripts/build.mjs",
-    "test": "bun test",
+    "test": "bun --conditions=react-server test",
     "typecheck": "../../apps/web/node_modules/.bin/tsc --noEmit",
     "check": "bun run typecheck && bun run test:backend && bun run test && bun run build",
     "test:backend": "go test -count=1 ./... && go vet ./..."

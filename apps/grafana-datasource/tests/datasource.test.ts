@@ -871,3 +871,53 @@ test("variable metadata maps readable namespaces, selected kinds and current-ver
     ]);
   });
 });
+
+test("gRPC panels and label variables use the authenticated resource and keep HTTP metadata", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const requests: Recorded[] = [];
+  const datasource = new BayouDataSource({ uid: "ds", jsonData: { grpcUrl: "https://query.example.com", excludeInProgress: true } }, {
+    datasourceRequest: async <T>(request: Recorded) => {
+      requests.push(request);
+      return { data: (request.method === "GET" ? { namespaces } : [
+        { header: { start: from.toISOString(), end: to.toISOString(), timeMode: "SERIES", notices: [] } },
+        { series: { sourceVersionId: "version", version: 2, labels: { region: "eu" }, measurement: { aggregate: "SUM" }, pointCount: 1 } },
+        { chunk: { points: [{ timestamp: from.toISOString(), value: 0 }] } },
+        { summary: { series: 1, points: 1 } },
+      ]) as T };
+    },
+  });
+  const target: BayouQuery = { refId: "A", namespaceId: PLATFORM, definitionId: "metric", bucketSeconds: "1m",
+    filters: [{ label: "region", op: "not_in", values: ["us"] }], aggregations: [{ kind: "sum", groupBy: ["region"] }] };
+  const result = await datasource.query({ targets: [target], maxDataPoints: 75, range: { from: { toDate: () => from }, to: { toDate: () => to } } });
+  expect(result.error).toBeUndefined();
+  expect(result.data[0]?.fields[1]?.values).toEqual([0]);
+  expect(requests[0]?.url).toBe(metadataProxyPath("ds"));
+  expect(requests[1]).toMatchObject({ method: "POST", url: "/api/datasources/uid/ds/resources/query",
+    data: { window: { namespaceId: PLATFORM, bucket: "60s", excludeInProgress: true }, lttbMaxPoints: 75,
+      metric: { version: { current: {} }, aggregation: { scalar: "SUM" } }, filters: [{ label: "region", op: "NOT_IN", values: ["us"] }] } });
+  expect(await datasource.getLabelValues(target, "region", "numeric", from, to)).toEqual(["eu"]);
+  expect(requests[2]).toMatchObject({ url: requests[1]!.url, data: { window: { timeMode: "RANGE" }, filters: [] } });
+  expect((await datasource.testDatasource()).status).toBe("success");
+  expect(requests.at(-1)?.url).toBe("/api/datasources/uid/ds/resources/health");
+});
+
+test("gRPC rejects malformed derived pins instead of selecting current", async () => {
+  const { rpcRequest } = await import("../src/grpc");
+  for (const number of [undefined, null, 0, 1.5, 2147483648]) {
+    const data = buildDerivedApiRequest({ refId: "A", namespaceId: PLATFORM, definitionId: "derived",
+      version: { mode: "number", number: number as number } }, from, to);
+    expect(() => rpcRequest(data)).toThrow("version");
+  }
+});
+
+test("gRPC chunks append in order to their own series", async () => {
+  const { rpcResponse } = await import("../src/grpc");
+  const request = buildApiRequest({ refId: "A", namespaceId: PLATFORM, definitionId: "metric" }, { kind: "sum" }, from, to);
+  const series = (zone: string) => ({ series: { labels: { zone }, measurement: { aggregate: "SUM" }, version: 1, sourceVersionId: "v" } });
+  const chunk = (value: number) => ({ chunk: { points: [{ timestamp: new Date(from.getTime() + value * 1000).toISOString(), value, breakBefore: false }] } });
+  const response = rpcResponse(request, [
+    { header: { timeMode: "SERIES", start: from.toISOString(), end: to.toISOString(), notices: [] } },
+    series("west"), chunk(1), chunk(2), series("east"), chunk(3), { summary: { series: 2, points: 3 } },
+  ]);
+  expect(response.series.map(s => [s.labels.zone, s.points.map(p => p.value)])).toEqual([["west", [1, 2]], ["east", [3]]]);
+});

@@ -7,10 +7,19 @@ it does not store or schedule alert rules.
 The datasource includes a Go backend using Grafana's plugin SDK. Grafana calls
 `QueryData` with the saved Bayou target and an absolute evaluation time range,
 without a browser session. The backend reads the API origin from `jsonData` and
-the machine query key from encrypted `secureJsonData`. It calls the authenticated
-`POST /api/query/v1/grafana` adapter. Health checks use metadata discovery with
-the same credentials. Redirects are refused and requests have a bounded timeout;
+the machine query key from encrypted `secureJsonData`. When `jsonData.grpcUrl` is set, the backend
+translates the active saved target into a typed `GrafanaService.Evaluate`
+request. Otherwise it calls `POST /api/query/v1/grafana`. Both use the same
+unsampled adapter. Health checks verify HTTP discovery and, when configured,
+the authenticated gRPC namespace stream. Redirects are refused and requests have a bounded timeout;
 credentials and raw transport errors never appear in query results.
+
+Dashboard queries keep browser-side template resolution and sampling. In gRPC
+mode they send protobuf JSON to fixed Grafana datasource resource paths. The
+backend calls QueryService on the instance's shared channel and returns events
+only after checking stream order, counts, summary and final status. The browser
+maps these into the existing chart frames. Catalog browsing stays on HTTP for
+full version histories. Failed RPCs never trigger an HTTP retry.
 
 The adapter reuses the plugin's TypeScript request builders and frame mapping,
 then the ordinary validated query/equation/analysis services. This keeps metric functions,

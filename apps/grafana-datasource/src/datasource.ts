@@ -1,3 +1,4 @@
+import { rpcRequest, rpcResponse, type DashboardRequest, type ResultEvent } from "./grpc";
 import { buildAnalysisApiRequest, analysisResponseToFrames } from "./analysis";
 import type { AnalysisResponse } from "../../web/lib/query/analysis-contract";
 import { DataSourceApi, type ScopedVars, type MetricFindValue } from "@grafana/data";
@@ -53,15 +54,33 @@ function queryFailureMessage(cause: unknown): string {
 
 export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
   readonly variables = new BayouVariableSupport(this);
+  private readonly grpc: boolean;
   private readonly uid: string;
   private readonly backend: BackendSrv;
   private readonly excludeInProgress: boolean;
 
   constructor(instanceSettings: { uid: string; jsonData: BayouOptions }, backend: BackendSrv = getBackendSrv(), private readonly templateSrv: TemplateSrv = getTemplateSrv()) {
     super(instanceSettings);
+    this.grpc = !!instanceSettings.jsonData.grpcUrl;
     this.uid = instanceSettings.uid;
     this.backend = backend;
     this.excludeInProgress = instanceSettings.jsonData.excludeInProgress ?? false;
+  }
+
+  private resource(path: string) {
+    return `/api/datasources/uid/${encodeURIComponent(this.uid)}/resources/${path}`;
+  }
+
+  private async post<T>(data: DashboardRequest): Promise<{ data: T }> {
+    const path = "source" in data ? "query" : "operation" in data ? "analysis" : "equation";
+    if (!this.grpc) {
+      const url = queryProxyPath(this.uid) + (path === "query" ? "" : "/" + path);
+      return this.backend.datasourceRequest<T>({ url, method: "POST", data });
+    }
+    const response = await this.backend.datasourceRequest<ResultEvent[]>({
+      url: this.resource(path), method: "POST", data: rpcRequest(data),
+    });
+    return { data: rpcResponse(data, response.data) as T };
   }
 
   resolveTemplate(value: string, scopedVars: ScopedVars = {}): string {
@@ -141,12 +160,12 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
       frames = await Promise.all(valid.flatMap((target) => {
         if (target.sourceKind === "analysis") {
           const data = buildAnalysisApiRequest(target, from, to, this.excludeInProgress);
-          return [this.backend.datasourceRequest<AnalysisResponse>({ url: `${queryProxyPath(this.uid)}/analysis`, method: "POST", data })
+          return [this.post<AnalysisResponse>(data)
             .then(response => analysisResponseToFrames(response.data, target))];
         }
         if (target.sourceKind === "inline_equation") {
           const data = buildEquationApiRequest(target, from, to, this.excludeInProgress, request.maxDataPoints ?? 1000);
-          return [this.backend.datasourceRequest<ChartEquationResponse>({ url: `${queryProxyPath(this.uid)}/equation`, method: "POST", data })
+          return [this.post<ChartEquationResponse>(data)
             .then((response) => rankedFrames(equationResponseToFrames(response.data, target), data.ranking))];
         }
         // One request for a derived target; one per selected function for a base
@@ -155,11 +174,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
           ? [buildDerivedApiRequest(target, from, to, this.excludeInProgress, request.maxDataPoints ?? 1000)]
           : targetAggregations(target).map((aggregation) => buildApiRequest(target, aggregation, from, to, this.excludeInProgress, request.maxDataPoints ?? 1000));
         return bodies.map(async (data) => {
-          const response = await this.backend.datasourceRequest<BayouApiResponse>({
-            url: queryProxyPath(this.uid),
-            method: "POST",
-            data,
-          });
+          const response = await this.post<BayouApiResponse>(data);
           return rankedFrames(responseToFrames(response.data, target.refId, target.timeMode, data.offsetSeconds), data.ranking);
         });
       }));
@@ -211,12 +226,10 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
   private async fetchLabelValues(target: BayouQuery, label: string, valueType: "numeric" | "string", from: Date, to: Date): Promise<string[]> {
     // One range result per label value, independent of epoch bucket alignment.
     const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined };
-    const response = await this.backend.datasourceRequest<BayouApiResponse>({
-      url: queryProxyPath(this.uid),
-      method: "POST",
+    const response = await this.post<BayouApiResponse>(
       // A derived target carries no caller aggregation, so its value discovery
       // is the derived query itself grouped by the one dimension.
-      data: isDerivedTarget(target)
+      isDerivedTarget(target)
         ? buildDerivedApiRequest({ ...narrowed, groupBy: [label] }, from, to, this.excludeInProgress)
         : buildApiRequest(
           narrowed,
@@ -225,7 +238,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
           to,
           this.excludeInProgress,
         ),
-    });
+    );
     return Array.from(new Set(
       response.data.series
         .map((series) => series.labels[label])
@@ -238,9 +251,10 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
       // The namespace list, not a catalog: Save & test must pass on a reachable
       // credential before any metric exists to discover.
       await this.getNamespaces();
+      if (this.grpc) await this.backend.datasourceRequest({ url: this.resource("health"), method: "POST", data: {} });
       return { status: "success", message: "BayouDB Query API is reachable and the machine credential is authorized." };
     } catch {
-      return { status: "error", message: "BayouDB metadata discovery failed. Check the API origin and query key." };
+      return { status: "error", message: this.grpc ? "BayouDB discovery failed. Check the API and gRPC origins and query key." : "BayouDB metadata discovery failed. Check the API origin and query key." };
     }
   }
 }

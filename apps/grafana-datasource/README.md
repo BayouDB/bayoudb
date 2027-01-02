@@ -1,6 +1,6 @@
 # BayouDB Grafana datasource
 
-A Grafana datasource for BayouDB Query API v1. Requests go through Grafana's datasource proxy, which injects the `byq_` machine credential from encrypted `secureJsonData`; dashboards never receive the key.
+A Grafana datasource for BayouDB Query API v1. Grafana's datasource proxy and Go backend use the `byq_` machine credential from encrypted `secureJsonData`; dashboards never receive the key.
 
 ## Build and test
 
@@ -23,8 +23,11 @@ The generated `plugin.json` appends the bundle's SHA-256 digest to `info.version
 3. This repository does not sign release artifacts. For local development only, set `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=bayoudb-datasource`, then restart Grafana. Sign the plugin before production distribution.
 4. Add a **BayouDB** datasource and configure:
    - **BayouDB API origin**: an HTTP(S) origin reachable from the Grafana server;
+   - **Query gRPC origin** (optional, `jsonData.grpcUrl`): use `https://query.example.com` for TLS with system certificate verification. For a trusted local plaintext listener use `http://127.0.0.1:9091` from the Grafana server. Specify the query listener, not the ingest port.
    - **Query key**: an organization-scoped `byq_` credential created in the BayouDB Keys page.
-5. Choose **Save & test**. The health check discovers namespaces through the same origin and credential used by panels.
+5. Choose **Save & test**. The health check discovers namespaces over HTTP and checks the authenticated gRPC listener when configured.
+
+Setting a gRPC origin routes panels, label-value queries and scheduled alerts through the Go backend. Leave it blank for HTTP queries. Catalog metadata still uses HTTP for full version history. A failed gRPC stream fails the query without an HTTP retry. Use a trusted HTTP/2 proxy with TLS for remote gRPC connections. Both origins receive the same machine key.
 
 The demo Compose stack provisions `jsonData.apiUrl` from `BAYOU_GRAFANA_API_URL`, defaulting to `http://host.docker.internal:3100`. The datasource remains editable in Grafana, so an administrator can override that origin without rebuilding the plugin.
 
@@ -46,8 +49,7 @@ The plugin supports **Grafana-managed alert rules** for metric functions,
 saved equations, and chart formulas. Install the complete rebuilt `dist`
 directory and restart Grafana to load the native backend. The configured API
 origin must be reachable from the Grafana server; the backend uses the encrypted
-query key already configured on the datasource. Deploy the matching BayouDB web
-build, which provides `/api/query/v1/grafana`.
+query key already configured on the datasource. Deploy the matching BayouDB query listener for gRPC or the web build for HTTP.
 
 1. Open **Alerting → Alert rules → New alert rule** and select the BayouDB datasource,
    or choose **New alert rule** from an existing panel.

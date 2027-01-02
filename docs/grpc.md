@@ -90,7 +90,9 @@ location ^~ /bayou.query.v1. {
 ```
 
 Generate raw clients from [query.proto](../proto/bayou/query/v1/query.proto).
-Supply `authorization: Bearer byq_…` on each RPC. The credential determines
+The generated Go clients live in `sdks/go/query/v1`. Run
+`sdks/generate-query-go.sh` with protoc and the Go generators listed in the script
+after changing the schema. Supply `authorization: Bearer byq_…` on each RPC. The credential determines
 the organization and revocation applies to the next RPC. Browser sessions,
 MCP tokens and ingest keys are rejected. Query semantics and limits follow
 the [Query API](query-api.md), including the 64 KiB request and 8 MiB
@@ -124,7 +126,8 @@ must fit both the JSON and protobuf payload budgets of 8 MiB each.
   This preserves ranking and sampling across the full window.
 - `GrafanaService.Evaluate` accepts a typed target with resolved durations
   and returns one frame per message. It uses the same unsampled evaluation
-  and reserved labels as the HTTP adapter. Existing Grafana clients still use HTTP.
+  and reserved labels as the HTTP adapter. Set the [Grafana datasource](../apps/grafana-datasource/README.md)
+  option `jsonData.grpcUrl` to use it for alerts and QueryService for panels.
 - Errors carry gRPC status and a Bayou code. Decode the optional
   `bayou-error-bin` trailer as `QueryError` for field violations. Discard
   partial results after cancellation, deadline expiry or failure.

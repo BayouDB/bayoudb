@@ -1446,7 +1446,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
 
 export function ConfigEditor({ options, onOptionsChange }: ConfigEditorProps) {
   return h("div", { style: STYLES.config },
-    h("p", null, "Grafana sends BayouDB requests through its server-side datasource proxy. Configure an origin that the Grafana server can reach."),
+    h("p", null, "Grafana uses HTTP for discovery. Set a gRPC origin for dashboard and alert queries, or leave it blank to query over HTTP."),
     h("label", { style: STYLES.field },
       h("span", { style: STYLES.fieldLabel }, "BayouDB API origin"),
       h("input", {
@@ -1462,11 +1462,24 @@ export function ConfigEditor({ options, onOptionsChange }: ConfigEditorProps) {
       }),
     ),
     h("label", { style: STYLES.field },
+      h("span", { style: STYLES.fieldLabel }, "Query gRPC origin (optional)"),
+      h("input", {
+        style: STYLES.input,
+        type: "url",
+        value: options.jsonData.grpcUrl ?? "",
+        placeholder: "https://query.example.com",
+        onChange: (event: InputEvent) => onOptionsChange({
+          ...options,
+          jsonData: { ...options.jsonData, grpcUrl: event.target.value.trim() },
+        }),
+      }),
+    ),
+    h("label", { style: STYLES.field },
       h("span", { style: STYLES.fieldLabel }, options.secureJsonFields?.queryKey ? "Query key (configured; enter to replace)" : "Query key"),
       h("input", {
         style: STYLES.input,
         type: "password",
-        value: "",
+        value: options.secureJsonData?.queryKey ?? "",
         placeholder: "byq_…",
         onChange: (event: InputEvent) => onOptionsChange({
           ...options,
