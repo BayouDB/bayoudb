@@ -453,7 +453,10 @@ demo *args: check-tools
     echo "  BAYOU_INGEST_KEY   ${ingestion_key}  (demo ingestion only)"
     query_port="$(sed -n 's/^Query gRPC listening on port //p' .demo/logs/query-grpc.log | tail -n 1)"
     [ -n "$query_port" ] || { echo "query gRPC did not start; see .demo/logs/query-grpc.log"; exit 1; }
-    echo "  gRPC query      127.0.0.1:${query_port}  (BAYOU_QUERY_ENDPOINT, use BAYOU_DEMO_QUERY_KEY from .env, disable TLS)"
+    echo "  gRPC query      127.0.0.1:${query_port}  (BAYOU_QUERY_ENDPOINT, disable TLS)"
+    if query_key="$(node scripts/demo.mjs query-key)"; then
+        echo "  BAYOU_QUERY_KEY    ${query_key}  (read-only, default tenant)"
+    fi
     echo "  gRPC ingest     ${grpc_addr}  (BAYOU_INGEST_ENDPOINT; local only, disable TLS in the SDK)"
     echo "  MCP resource    ${BAYOU_PUBLIC_URL}/api/mcp"
     if $demo_https; then

@@ -7,6 +7,7 @@
 //                                  events, and write Grafana provisioning
 //                                  (--no-events provisions without sending events)
 //   node scripts/demo.mjs ingestion-key  print the provisioned demo producer key
+//   node scripts/demo.mjs query-key  print the verified demo query key
 //   node scripts/demo.mjs traffic  keep posting live events until killed
 //
 // Demo credentials are real credentials for the running deployment. They are
@@ -805,6 +806,26 @@ async function printIngestionKey() {
   console.log(ingestionKey);
 }
 
+// Check access even when --no-events skipped the catalog readback.
+async function printQueryKey() {
+  const { namespaceId } = await readState();
+  if (!namespaceId) throw new Error("No demo namespace — run 'just demo' first");
+  const key = required("BAYOU_DEMO_QUERY_KEY");
+  const url = new URL("/api/query/v1/metadata", controlOrigin());
+  url.searchParams.set("namespaceId", namespaceId);
+  const response = await fetch(url, {
+    headers: { authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) {
+    console.error(`  Query key unavailable (HTTP ${response.status}). If revoked, remove BAYOU_DEMO_QUERY_KEY from .env and restart 'just demo' to generate a new key.`);
+    process.exitCode = 1;
+    return;
+  }
+  const { namespace } = await response.json();
+  if (namespace?.id !== namespaceId) throw new Error("Cannot verify the demo query namespace");
+  console.log(key);
+}
+
 // Run as the Docker trial's foreground process so SIGTERM reaches the seed.
 async function trial() {
   await seed({ hour: true });
@@ -812,7 +833,7 @@ async function trial() {
   await traffic();
 }
 
-const commands = { trial, env: ensureEnv, host: printHost, seed, "ingestion-key": printIngestionKey, traffic };
+const commands = { trial, env: ensureEnv, host: printHost, seed, "ingestion-key": printIngestionKey, "query-key": printQueryKey, traffic };
 const invokedAsScript = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedAsScript) {

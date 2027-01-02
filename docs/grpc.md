@@ -68,8 +68,9 @@ Use the control plane's query listener with a dedicated read-only `byq_` key
 created in Keys. Pass the host and port as `BAYOU_QUERY_ENDPOINT` and the raw
 key as `BAYOU_QUERY_KEY` in the [Python](../sdks/python/README.md) and
 [TypeScript](../sdks/typescript/README.md) examples. The SDKs enable TLS by
-default. With `just demo`, use the printed loopback query address and the
-existing `BAYOU_DEMO_QUERY_KEY` in .env, and turn off client TLS locally.
+default. With `just demo`, copy the printed loopback query address and
+`BAYOU_QUERY_KEY`, then turn off client TLS locally. The key is stored as
+`BAYOU_DEMO_QUERY_KEY` in `.env`.
 
 Run `just query-grpc` with the web application's database and storage
 encryption configuration. It starts a separate Node process on

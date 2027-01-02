@@ -24,9 +24,8 @@ Invalid credentials return `UNAUTHENTICATED`, malformed JSON or options return `
 
 Run `just query-grpc` for the local query listener at `127.0.0.1:9091`.
 Set `BAYOU_QUERY_GRPC_ADDR` to change its bind address. With `just demo`, use
-the printed `BAYOU_QUERY_ENDPOINT` and the demo query key from
-`BAYOU_DEMO_QUERY_KEY` in `.env`. Configure the SDK with a separate
-`BAYOU_QUERY_KEY` (`byq_…`). Disable TLS only for local loopback. For
+the printed `BAYOU_QUERY_ENDPOINT` and `BAYOU_QUERY_KEY` (`byq_…`).
+The demo stores this read-only key as `BAYOU_DEMO_QUERY_KEY` in `.env`. Disable TLS only for local loopback. For
 remote access, follow the same trusted HTTP/2 proxy setup as ingestion.
 
 Use `QueryClient` in Python or TypeScript, or `AsyncQueryClient` in Python.

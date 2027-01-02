@@ -31,8 +31,11 @@ choice of request size and concurrency.
 For SDK ingestion, copy `BAYOU_INGEST_KEY` and set `BAYOU_INGEST_ENDPOINT` to the gRPC
 address printed at startup. Disable TLS in the SDK and run it on the demo host.
 The same key works as a Bearer token at the printed HTTP `/ingest` URL. No
-console setup is needed. Treat the printed key as a credential and don't share
-the startup output publicly. See the [SDK guides](grpc.md).
+console setup is needed.
+
+For queries, copy the printed `BAYOU_QUERY_KEY` and gRPC query address. The
+read-only key belongs to the default tenant and is also used by Grafana.
+Keep the startup output private because it contains both keys and passwords. See the [SDK guides](grpc.md).
 
 Run `just demo --no-events` to start the stack without automated event ingestion.
 This skips historical backfill, startup ticks, and continuous traffic while still

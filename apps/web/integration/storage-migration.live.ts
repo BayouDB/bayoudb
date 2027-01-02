@@ -115,14 +115,14 @@ for (const interrupted of [false, true])
       ).toBe(200);
 
       // Run the actual demo script against isolated services and provisioning paths.
-      const query = await fixture.mutate<{ key: string }>(
+      const query = await fixture.mutate<{ id: string; key: string }>(
         cookie,
         "/api/control/query-keys",
         { name: "Demo Grafana" },
       );
       await prepareDemoProducer(sandbox);
-      const runSeed = async (args: string[]) => {
-        const seed = Bun.spawn(["node", "scripts/demo.mjs", "seed", ...args], {
+      const runDemo = async (...args: string[]) => {
+        const seed = Bun.spawn(["node", "scripts/demo.mjs", ...args], {
           cwd: sandbox,
           env: {
             ...process.env,
@@ -137,22 +137,25 @@ for (const interrupted of [false, true])
           stdout: "pipe", stderr: "pipe",
         });
         const [code, output, errors] = await Promise.all([seed.exited, new Response(seed.stdout).text(), new Response(seed.stderr).text()]);
-        if (code !== 0) throw new Error(`Demo seed failed:\n${output}\n${errors}\n${fixture.logs()}`);
+        if (code !== 0) throw new Error(`Demo command failed:\n${output}\n${errors}\n${fixture.logs()}`);
         return output;
       };
       // Migration acceptance needs real extraction and all nine segments, not a
       // full day of load. Provision first, then checkpoint a two-minute window;
       // the ordinary seed command still performs replay, verification and saves.
-      await runSeed(["--no-events"]);
+      await runDemo("seed", "--no-events");
+      expect((await runDemo("query-key")).trim() === query.key).toBe(true);
       const statePath = path.join(sandbox, ".demo/state.json");
       const state = JSON.parse(await readFile(statePath, "utf8"));
       const end = Math.floor(Date.now() / 5000) * 5000;
       state.history = { next: end - 120_000, end, complete: false };
       await writeFile(statePath, JSON.stringify(state));
-      const output = await runSeed([]);
+      const output = await runDemo("seed");
       expect(output).toContain("historical game events");
       expect(output).toContain("Query API reads back");
       expect(output).toContain("Wrote Grafana provisioning");
+      await fixture.request(cookie, "DELETE", "/api/control/query-keys", { id: query.id });
+      await expect(runDemo("query-key")).rejects.toThrow("remove BAYOU_DEMO_QUERY_KEY");
     } finally {
       await sql.end();
       await fixture.stop();
