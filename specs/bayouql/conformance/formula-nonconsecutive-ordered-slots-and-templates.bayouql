@@ -1,0 +1,6 @@
+namespace "Starfall Arena"
+let D = metric "queue \"wait\"" @2 select percentiles(0.95) by (region, platform) offset $delay
+let A = metric $metric @2 {region in ($region)} select count() offset 1h
+let C = metric "queue \"wait\"" @1 select avg() by (region)
+formula -(D - A) / (C + $multiplier) top 4 by latest
+every ${granularity} offset 1d legend "${title:text} · \"formula\""

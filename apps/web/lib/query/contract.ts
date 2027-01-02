@@ -9,6 +9,7 @@ export const MAX_GROUP_BY_LABELS = 32;
 export const MAX_LABEL_FILTERS = 20;
 export const MAX_FILTER_VALUES = 50;
 
+export const MAX_QUERY_VERSIONS = 64;
 export const MAX_VERSION = 0x7fffffff; // PostgreSQL integer
 export type VersionSelection = { mode: "current" } | { mode: "number"; number: number } | { mode: "all" };
 /** A derived metric has no `all`: arithmetic across versions has no meaning. */

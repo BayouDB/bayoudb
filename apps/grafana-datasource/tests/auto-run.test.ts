@@ -48,3 +48,29 @@ test("leaving the editor, reverting, and running now cancel pending duplicates",
   await settle();
   expect(runs).toEqual(["manual"]);
 });
+
+test("rebasing cancels pending work without running and allows editing back to the old baseline", async () => {
+  const runs: string[] = [];
+  const auto = new FormulaAutoRun("original", 5);
+  auto.update("edit", true, () => runs.push("stale"));
+  auto.rebase("replacement");
+  await settle();
+  expect(runs).toEqual([]);
+  auto.update("replacement", true, () => runs.push("replacement"));
+  await settle();
+  expect(runs).toEqual([]);
+  auto.update("original", true, () => runs.push("original"));
+  await settle();
+  expect(runs).toEqual(["original"]);
+});
+
+test("a replaced target does not run or consume a pending edit's run key", async () => {
+  const runs: string[] = [];
+  const auto = new FormulaAutoRun("original", 5);
+  auto.update("edit", true, () => runs.push("stale"), () => false);
+  await settle();
+  expect(runs).toEqual([]);
+  auto.update("edit", true, () => runs.push("restored"));
+  await settle();
+  expect(runs).toEqual(["restored"]);
+});

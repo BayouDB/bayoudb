@@ -5,6 +5,7 @@ declare module "react" {
     // call in the editors: `key` is React's own, so it is allowed beside props.
     createElement<P>(type: (props: P) => unknown, props: P & { key?: string | number }, ...children: unknown[]): unknown;
     createElement(type: string, props?: unknown, ...children: unknown[]): unknown;
+    useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
     useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
     useState<T>(initial: T | (() => T)): [T, StateSetter<T>];
     useRef<T>(initial: T): { current: T };

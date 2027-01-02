@@ -10,6 +10,12 @@
     "test:backend": "go test -count=1 ./... && go vet ./..."
   },
   "devDependencies": {
+    "@codemirror/autocomplete": "6.20.3",
+    "@codemirror/commands": "6.11.0",
+    "@codemirror/language": "6.12.4",
+    "@codemirror/lint": "6.9.7",
+    "@codemirror/state": "6.7.4",
+    "@codemirror/view": "6.43.11",
     "@hegeldev/hegel": "0.6.5",
     "rollup": "^4.62.3",
     "rxjs": "7.8.2"

@@ -20,11 +20,14 @@ import { buildEquationApiRequest, equationResponseToFrames, type ChartEquationRe
 import type {
   BayouApiResponse,
   BayouDefinitionMetadata,
+  BayouDerivedVersionMetadata,
   BayouMetadataCatalogResponse,
+  BayouMetadataVersionsResponse,
   BayouNamespaceListResponse,
   BayouNamespaceSummary,
   BayouOptions,
   BayouQuery,
+  BayouTimeMode,
   BayouVariableQuery,
 } from "./types";
 
@@ -35,6 +38,9 @@ export type BayouVariableOptions = {
   scopedVars?: ScopedVars;
   range?: { from: { toDate(): Date }; to: { toDate(): Date } };
 };
+
+/** Discovery time mode comes from the selected definition version, not the chart. */
+export type LabelDiscoveryTarget = BayouQuery & { discoveryTimeMode?: BayouTimeMode };
 
 /** Grafana renders `error` beside whatever frames the batch did produce. */
 export type BayouQueryResult = { data: GrafanaFrame[]; error?: { message: string } };
@@ -109,7 +115,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
       return (await this.getNamespaces()).map(({ id, name }) => ({ text: name, value: id }));
     }
     if (!query.namespaceId) return [];
-    const namespaceId = template.scalar(query.namespaceId);
+    const namespaceId = template.selectorId(query.namespaceId);
     const definitions = await this.getQueryDefinitions(namespaceId);
     if (query.queryType === "metrics" || query.queryType === "derived_metrics") {
       const kind = query.queryType === "metrics" ? "metric" : "derived_metric";
@@ -117,7 +123,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
         .map(({ name, definitionId }) => ({ text: name, value: definitionId }));
     }
     if (!query.definitionId) return [];
-    const definitionId = template.scalar(query.definitionId);
+    const definitionId = template.selectorId(query.definitionId);
     const definition = definitions.find((item) => item.definitionId === definitionId && item.kind === (query.sourceKind ?? "metric"));
     if (!definition) throw new Error("Variable query definition is unavailable in the selected namespace");
     const metadata = definition.kind === "metric" ? definition.versions.find((version) => version.version === definition.currentVersion) : undefined;
@@ -129,7 +135,9 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     if (!labels.some(({ name }) => name === label)) throw new Error(`Variable query label ${label} is not declared by the selected definition`);
     if (!options.range) throw new Error("Label-value variables require a dashboard time range");
     const values = await this.fetchLabelValues({ refId: query.refId, namespaceId, definitionId, sourceKind: definition.kind,
-      version: { mode: "current" }, filters: template.filters(query.filters) }, label, metadata?.valueType ?? "numeric",
+      version: { mode: "number", number: definition.currentVersion },
+      filters: template.filters(query.filters),
+      discoveryTimeMode: definition.kind === "derived_metric" ? definition.analysis?.timeMode : undefined }, label, metadata?.valueType ?? "numeric",
       options.range.from.toDate(), options.range.to.toDate());
     return values.map((value) => ({ text: value, value }));
   }
@@ -206,8 +214,17 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     return response.data.definitions;
   }
 
+  async getDerivedVersions(namespaceId: string, definitionId: string): Promise<BayouDerivedVersionMetadata[]> {
+    const response = await this.backend.datasourceRequest<BayouMetadataVersionsResponse>({
+      url: metadataProxyPath(this.uid, { namespaceId, kind: "derived_metric", definitionId }),
+      method: "GET",
+    });
+    if (response.data.kind !== "derived_metric") throw new Error("Expected saved equation version metadata.");
+    return response.data.versions;
+  }
+
   async getLabelValues(
-    target: BayouQuery,
+    target: LabelDiscoveryTarget,
     label: string,
     valueType: "numeric" | "string",
     from: Date,
@@ -215,17 +232,18 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     scopedVars: ScopedVars = {},
   ): Promise<string[]> {
     label = this.resolveTemplate(label, scopedVars);
-    // Editor suggestions exclude their own predicate before interpolation so an
-    // empty selection can still discover candidates. Query variables instead
-    // retain all explicitly authored predicates in fetchLabelValues.
+    // Editor suggestions ignore unfinished rows and exclude their own predicate.
+    // Query variables instead retain all explicitly authored predicates.
     const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined, aggregations: undefined, groupBy: undefined,
-      filters: (target.filters ?? []).filter((filter) => this.resolveTemplate(filter.label, scopedVars) !== label) };
-    return this.fetchLabelValues(this.applyTemplateVariables(narrowed, scopedVars), label, valueType, from, to);
+      filters: (target.filters ?? []).filter((filter) => filter.values.length > 0 && this.resolveTemplate(filter.label, scopedVars) !== label) };
+    return this.fetchLabelValues({ ...this.applyTemplateVariables(narrowed, scopedVars), discoveryTimeMode: target.discoveryTimeMode }, label, valueType, from, to);
   }
 
-  private async fetchLabelValues(target: BayouQuery, label: string, valueType: "numeric" | "string", from: Date, to: Date): Promise<string[]> {
-    // One range result per label value, independent of epoch bucket alignment.
-    const narrowed: BayouQuery = { ...target, timeMode: "range", bucketSeconds: undefined };
+  private async fetchLabelValues(target: LabelDiscoveryTarget, label: string, valueType: "numeric" | "string", from: Date, to: Date): Promise<string[]> {
+    // Prefer one range result per label value, except when the saved analysis
+    // requires bucketed inputs. Neither chart ranking nor sampling belongs here.
+    const timeMode = isDerivedTarget(target) ? target.discoveryTimeMode ?? "range" : "range";
+    const narrowed: BayouQuery = { ...target, timeMode, bucketSeconds: undefined, ranking: undefined, sampling: "off" };
     const response = await this.post<BayouApiResponse>(
       // A derived target carries no caller aggregation, so its value discovery
       // is the derived query itself grouped by the one dimension.

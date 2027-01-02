@@ -6,7 +6,9 @@ import { parseQueryRequest } from "../../web/lib/query/contract";
 import { parseChartEquationRequest, type ChartEquationResponse } from "../../web/lib/query/equation-contract";
 import { parseAnalysisRequest, type AnalysisResponse } from "../../web/lib/query/analysis-contract";
 import type { QueryResponse, Measurement } from "../../web/lib/query/types";
+import type { LabelDiscoveryTarget } from "../src/datasource";
 import { templateService } from "./template-service";
+import { EditorSession } from "../src/session";
 import type { BayouQuery } from "../src/types";
 
 mock.module("@grafana/data", () => ({ DataSourceApi: class { constructor(_: unknown) {} }, CustomVariableSupport: class { getType() { return "custom"; } } }));
@@ -402,6 +404,35 @@ describe("BayouDB Grafana datasource", () => {
     expect(result).toEqual({ data: [] });
   });
 
+  test.each(["inline_equation", "analysis"] as const)("changing the namespace of a %s runs the panel without submitting the cleared chart", async sourceKind => {
+    const { requests, backend } = recordingBackend();
+    const { BayouDataSource } = await import("../src/datasource");
+    const datasource = new BayouDataSource({ uid: "bayou", jsonData: {} }, backend);
+    const otherTarget: BayouQuery = { refId: "B", namespaceId: PLATFORM, definitionId: PLATFORM, aggregations: [{ kind: "sum" }] };
+    const inputs = [{ slot: 0, definitionId: PLATFORM, version: 2, aggregation: { kind: "sum" as const }, groupBy: [], filters: [] }];
+    const target: BayouQuery = { refId: "A", namespaceId: PLATFORM, sourceKind, ...(sourceKind === "analysis"
+      ? { analysis: { operation: { kind: "trend", output: "line" }, inputs } }
+      : { equation: { expression: "A * 2", inputs } }) };
+    const range = { from: { toDate: () => from }, to: { toDate: () => to } };
+    const commits: Array<{ next: BayouQuery; run: boolean }> = [];
+    const session = new EditorSession({
+      datasource: { getNamespaces: async () => namespaces, getQueryDefinitions: async () => [], getLabelValues: async () => [] },
+      query: () => target, range: () => ({ from, to }), changed: () => {}, commit: (next, run) => commits.push({ next, run }),
+    });
+    await session.start();
+    session.selectNamespace(TEAM_A);
+    expect(commits).toEqual([{ next: session.query(), run: true }]);
+    const cleared = session.query();
+    expect(cleared).toMatchObject({ namespaceId: TEAM_A, sourceKind });
+    expect((cleared.equation ?? cleared.analysis)!.inputs).toStrictEqual([{ slot: 0, aggregation: { kind: "sum" }, groupBy: [], filters: [] }]);
+
+    await expect(datasource.query({ targets: [cleared], range })).resolves.toEqual({ data: [] });
+    expect(requests).toEqual([]);
+    await expect(datasource.query({ targets: [cleared, otherTarget], range })).resolves.toEqual({ data: [] });
+    expect(requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
+    expect(requests[1]!.data).toMatchObject({ namespaceId: PLATFORM, source: { kind: "metric", definitionId: PLATFORM } });
+  });
+
   test("a stale namespace is named in the batch error and never reaches the Query API", async () => {
     const { requests, backend } = recordingBackend();
     const { BayouDataSource } = await import("../src/datasource");
@@ -631,7 +662,7 @@ test("panel substitutions run before namespace validation and use repeated-panel
   const { BayouDataSource } = await import("../src/datasource");
   const { backend, requests } = recordingBackend();
   const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, backend,
-    templateService({ namespace: PLATFORM, metric: "definition", region: ["us", "eu"] }));
+    templateService({ namespace: PLATFORM.toUpperCase(), metric: "definition", region: ["us", "eu"] }));
   const target = { refId: "A", namespaceId: "$namespace", definitionId: "$metric", aggregations: [{ kind: "sum" as const }],
     filters: [{ label: "region", op: "in" as const, values: ["$region"] }] };
   const range = { from: { toDate: () => from }, to: { toDate: () => to } };
@@ -649,8 +680,11 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   const { BayouDataSource } = await import("../src/datasource");
   const requests: Recorded[] = [];
   const definitions = [
-    { kind: "metric", definitionId: "metric-id", name: "Latency", currentVersion: 1, versions: [{ version: 1, valueType: "numeric", labels: [{ name: "region" }, { name: "host" }] }] },
-    { kind: "derived_metric", definitionId: "derived-id", name: "Ratio", dimensions: [{ name: "region" }] },
+    { kind: "metric", definitionId: "metric-id", name: "Latency", currentVersion: 3, versions: [
+      { version: 1, valueType: "numeric", labels: [{ name: "legacy" }] },
+      { version: 3, valueType: "string", labels: [{ name: "region" }, { name: "host" }] },
+    ] },
+    { kind: "derived_metric", definitionId: TEAM_A, name: "Ratio", currentVersion: 4, dimensions: [{ name: "region" }], analysis: { timeMode: "series" } },
   ];
   const service = templateService({ namespace: PLATFORM, metric: "metric-id", region: ["us,east", "eu"], host: [] });
   const datasource = new BayouDataSource({ uid: "variables", jsonData: {} }, { datasourceRequest: async <T>(request: Recorded) => {
@@ -661,16 +695,19 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   const query = { refId: "variable", namespaceId: "$namespace", definitionId: "$metric" };
   expect(await datasource.metricFindQuery({ ...query, queryType: "namespaces" })).toEqual(namespaces.map(({ id, name }) => ({ text: name, value: id })));
   expect(await datasource.metricFindQuery({ ...query, queryType: "metrics" })).toEqual([{ text: "Latency", value: "metric-id" }]);
-  expect(await datasource.metricFindQuery({ ...query, queryType: "derived_metrics" })).toEqual([{ text: "Ratio", value: "derived-id" }]);
+  expect(await datasource.metricFindQuery({ ...query, queryType: "derived_metrics" })).toEqual([{ text: "Ratio", value: TEAM_A }]);
   expect(await datasource.metricFindQuery({ ...query, queryType: "labels" })).toEqual([{ text: "region", value: "region" }, { text: "host", value: "host" }]);
   expect(await datasource.metricFindQuery({ ...query, queryType: "label_values", label: "host", filters: [{ label: "region", op: "in", values: ["$region"] }] },
     { range: { from: { toDate: () => from }, to: { toDate: () => to } } })).toEqual([{ text: "a", value: "a" }, { text: "z", value: "z" }]);
   expect(requests.at(-1)!.data).toMatchObject({ namespaceId: PLATFORM, timeMode: "range", from: from.toISOString(), to: to.toISOString(),
-    source: { definitionId: "metric-id", aggregation: { kind: "count" } }, groupBy: ["host"], filters: [{ label: "region", op: "in", values: ["us,east", "eu"] }] });
-  expect(await datasource.metricFindQuery({ ...query, queryType: "labels", definitionId: "derived-id", sourceKind: "derived_metric" })).toEqual([{ text: "region", value: "region" }]);
-  await datasource.metricFindQuery({ ...query, queryType: "label_values", definitionId: "derived-id", sourceKind: "derived_metric", label: "region",
+    source: { definitionId: "metric-id", version: { mode: "number", number: 3 }, aggregation: { kind: "approx_distinct" } },
+    groupBy: ["host"], filters: [{ label: "region", op: "in", values: ["us,east", "eu"] }] });
+  expect(await datasource.metricFindQuery({ ...query, queryType: "labels", definitionId: TEAM_A, sourceKind: "derived_metric" })).toEqual([{ text: "region", value: "region" }]);
+  await datasource.metricFindQuery({ ...query, queryType: "label_values", definitionId: TEAM_A, sourceKind: "derived_metric", label: "region",
     filters: [{ label: "region", op: "not_in", values: ["eu"] }] }, { range: { from: { toDate: () => from }, to: { toDate: () => to } } });
-  expect(requests.at(-1)!.data).toMatchObject({ source: { kind: "derived_metric" }, filters: [{ label: "region", op: "not_in", values: ["eu"] }] });
+  expect(requests.at(-1)!.data).toMatchObject({ source: { kind: "derived_metric", version: { mode: "number", number: 4 } },
+    filters: [{ label: "region", op: "not_in", values: ["eu"] }] });
+  expect(parseQueryRequest(requests.at(-1)!.data).timeMode).toBe("series");
   expect((requests.at(-1)!.data as BayouApiRequest).source).not.toHaveProperty("aggregation");
   const result = await new Promise((resolve, reject) => datasource.variables.query({ targets: [{ ...query, queryType: "labels" }] }).subscribe({ next: resolve, error: reject }));
   expect(result).toEqual({ data: [{ text: "region", value: "region" }, { text: "host", value: "host" }] });
@@ -678,6 +715,25 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   await expect(datasource.metricFindQuery({ ...query, queryType: "labels", definitionId: "missing" })).rejects.toThrow("unavailable");
   await datasource.getLabelValues({ refId: "A", namespaceId: PLATFORM, definitionId: "metric-id", filters: [{ label: "host", op: "in", values: ["$host"] }] }, "host", "numeric", from, to);
   expect(requests.at(-1)!.data).toMatchObject({ filters: [] });
+});
+
+test("getLabelValues skips unfinished variable labels and the edited predicate, retaining other filters", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const { backend, requests } = recordingBackend();
+  const datasource = new BayouDataSource({ uid: "test", jsonData: {} }, backend,
+    templateService({ edited: "region", labels: ["region", "host"], other: "platform", platforms: ["desktop", "mobile"] }));
+  expect(await datasource.getLabelValues({ refId: "A", namespaceId: PLATFORM, definitionId: "definition", filters: [
+    { label: "$missing", op: "in", values: [] },
+    { label: "$labels", op: "in", values: [] },
+    { label: "$edited", op: "in", values: ["$unused"] },
+    { label: "$other", op: "in", values: ["$platforms"] },
+    { label: "host", op: "not_in", values: ["test"] },
+  ] }, "region", "numeric", from, to)).toEqual([]);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.data).toMatchObject({ groupBy: ["region"], filters: [
+    { label: "platform", op: "in", values: ["desktop", "mobile"] },
+    { label: "host", op: "not_in", values: ["test"] },
+  ] });
 });
 
 test("invalid granularity stops panel requests while label suggestions remain available", async () => {
@@ -870,6 +926,32 @@ test("variable metadata maps readable namespaces, selected kinds and current-ver
       ["GET", null], ["GET", namespaceId], ["GET", namespaceId], ["GET", namespaceId],
     ]);
   });
+});
+
+test("getLabelValues discovers a saved trend in unsampled series mode and deduplicates its labels", async () => {
+  const { BayouDataSource } = await import("../src/datasource");
+  const requests: Recorded[] = [];
+  const datasource = new BayouDataSource({ uid: "ds", jsonData: {} }, {
+    datasourceRequest: async <T>(request: Recorded) => {
+      requests.push(request);
+      const query = parseQueryRequest(request.data);
+      if (query.timeMode !== "series") throw new Error("Trend line requires series");
+      return { data: envelope(["us", "eu", "us"].map(region => ({
+        sourceVersionId: "version", version: 1, measurement: { kind: "derived" }, labels: { region }, points: [],
+      })), "derived_metric") as T };
+    },
+  });
+  const target: LabelDiscoveryTarget = { refId: "D", namespaceId: PLATFORM, sourceKind: "derived_metric", definitionId: TEAM_A,
+    version: { mode: "number", number: 1 }, timeMode: "range", discoveryTimeMode: "series", bucketSeconds: "$unknown",
+    groupBy: ["$unknown"], sampling: "auto", ranking: { direction: "top", limit: 1, by: "range" },
+    filters: [{ label: "region", op: "in", values: ["$unknown"] }, { label: "platform", op: "in", values: ["desktop"] }] };
+  expect(await datasource.getLabelValues(target, "region", "numeric", from, to)).toEqual(["eu", "us"]);
+  const body = requests[0]?.data;
+  expect(body).toMatchObject({ source: { kind: "derived_metric", version: { mode: "number", number: 1 } }, groupBy: ["region"],
+    filters: [{ label: "platform", op: "in", values: ["desktop"] }] });
+  expect(body).not.toHaveProperty("ranking");
+  expect(body).not.toHaveProperty("downsample");
+  expect(body).not.toHaveProperty("bucketSeconds");
 });
 
 test("gRPC panels and label variables use the authenticated resource and keep HTTP metadata", async () => {

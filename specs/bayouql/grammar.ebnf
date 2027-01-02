@@ -1,0 +1,58 @@
+(* BayouQL v1: one Grafana target. Keywords are case-sensitive. Whitespace
+   may separate tokens and is not significant outside strings and formulas.
+   JSON quoting and Grafana variables are lexical tokens; no comments. *)
+query         = "namespace", selector,
+                (metric_query | derived_query | formula_query | analysis_query), EOF ;
+metric_query  = "metric", selector, [version], [predicates], "select",
+                chart_function, {",", chart_function}, [time], [offset], [sampling] ;
+                (* At most 11 chart functions per metric target. *)
+derived_query = "derived", selector, [single_version], [predicates], [group], [rank],
+                [time], [offset], [sampling] ;
+formula_query = input, {input}, "formula", arithmetic, [rank],
+                [time], [offset], [legend], [sampling] ;
+analysis_query = input, {input}, "analysis", analysis, [time], [legend] ;
+input         = "let", slot, "=", "metric", selector, single_version, [predicates],
+                "select", scalar_function, [group], [offset] ;
+slot          = "A" | "B" | "C" | "D" ;
+selector      = word | json_string | variable | "id", "(", identity, ")" ;
+identity      = json_string ; (* UUID or template resolving to one UUID *)
+version       = single_version | "@", "all" ;
+single_version = "@", ("current" | integer) ;
+predicates    = "{", predicate, {",", predicate}, "}" ;
+predicate     = text, ["not"], "in", "(", text, {",", text}, ")" ;
+text          = word | json_string | variable ;
+group         = "by", "(", text, {",", text}, ")" ;
+chart_function = (nullary | percentiles | "top_values", "(", integer, ")"), [group], [rank] ;
+scalar_function = nullary | "percentiles", "(", number, ")" ;
+nullary       = ("count" | "min" | "max" | "sum" | "avg" | "first" | "last"
+                 | "variance" | "stddev" | "approx_distinct"), "(", ")" ;
+percentiles   = "percentiles", "(", number, {",", number}, ")" ;
+rank          = ("top" | "bottom"), integer, "by", ("range" | "peak" | "latest"), ["at", number] ;
+                (* A query with range time mode may only rank by range. *)
+time          = "range" | "every", ("auto" | duration) ;
+offset        = "offset", duration ;
+duration      = integer_or_decimal, ["s" | "m" | "h" | "d" | "w"] | variable | json_string ;
+legend        = "legend", text ;
+sampling      = "sampling", ("auto" | "off") ;
+analysis      = "trend", "(", "A", ")", ("slope" | "line" | "time_to_threshold", "threshold", number)
+              | "correlation", "(", "A", ",", "B", ")"
+              | "slo", "(", "A", ",", "B", ")", ("compliance" | "burn_rate" | "budget_remaining"), "objective", number
+              | "set", "(", "A", ",", "B", ")", ("union" | "intersection" | "difference" | "jaccard" | "intersection_ratio"), ["identity", text] ;
+
+(* Arithmetic is parsed by the existing chart formula compiler. Slots are
+   case-insensitive in arithmetic only; variables stand for one finite number. *)
+arithmetic    = term, {("+" | "-" | "−"), term} ;
+term          = factor, {("*" | "×" | "/" | "÷"), factor} ;
+factor        = slot | unsigned_number | variable | "(", arithmetic, ")" | ("-" | "−"), factor ;
+number        = ["+" | "-"], unsigned_number ;
+unsigned_number = (integer, [".", {digit}] | ".", integer), [("e" | "E"), ["+" | "-"], integer] ;
+integer_or_decimal = integer, [".", integer] ;
+integer       = digit, {digit} ;
+word          = (letter | "_"), {letter | digit | "_"} ;
+variable      = "$", (letter | digit | "_"), {letter | digit | "_"}
+              | "${", nonempty_text_without_closing_brace, "}"
+              | "[[", nonempty_text_without_closing_bracket, "]]" ;
+json_string   = ? JSON string as defined by RFC 8259 ? ;
+digit         = ? ASCII 0–9 ? ;
+letter        = ? ASCII A–Z or a–z ? ;
+EOF           = ? end of input ? ;

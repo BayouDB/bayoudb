@@ -34,6 +34,8 @@ export type BayouQuery = {
   namespaceId?: string;
   /** Which catalog `definitionId` names. Absent reads as a base metric. */
   sourceKind?: BayouSourceKind | "inline_equation" | "analysis";
+  /** The authored kind of the catalog draft while Formula or Analysis is active. */
+  catalogSourceKind?: BayouSourceKind;
   analysis?: BayouAnalysis;
   equation?: BayouChartEquation;
   definitionId?: string;

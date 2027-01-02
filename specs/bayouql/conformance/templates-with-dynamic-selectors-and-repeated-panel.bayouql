@@ -1,0 +1,4 @@
+namespace $namespace
+metric ${metric} @current {$label in ([[platform]]), region not in ("prefix-${region}-suffix", ${region:json}, "")}
+select count() by ($grouping, ${split:text})
+every [[granularity]] offset $delay sampling off

@@ -27,6 +27,18 @@ Editors offer dashboard variables alongside discovered choices, allow typed
 template references in value pickers, and use resolved values only to discover
 metadata and validate the current query. Changes in variable selection refresh
 discovery without replacing the saved template or discarding its filters.
+Builder accepts a new namespace variable only if it resolves to a single
+readable namespace UUID. A rejected selection leaves the target unchanged.
+An accepted variable preserves authored sources without running the query;
+explicit literal scope changes instead clear sources and run the cleared target.
+Discovery reports unavailable saved namespaces without clearing their sources
+in either Builder or Code.
+Builder immediately rejects a new definition or input variable that does not
+resolve to a compatible source in the current namespace, leaving the target
+unchanged. Once the variable resolves, select it again explicitly. Passive
+variable changes preserve previously saved templates and version pins rather
+than rewriting the target. Code validates selectors before Apply replaces the
+panel target.
 Bucket widths accept a single variable in metric rollups and formula intervals.
 The resolved value is a positive whole number of seconds, or a duration with an
 `s`, `m`, `h`, `d`, or `w` suffix, capped at the API's 31-day limit. The Query API

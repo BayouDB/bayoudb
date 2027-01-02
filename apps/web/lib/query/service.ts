@@ -6,7 +6,7 @@ import "server-only";
 
 import { executeClickHouseQuery } from "../clickhouse/client";
 import { ApplicationError, notFound, validationError, ResourceLimitError, UpstreamLimitError } from "../errors/application-error";
-import type { Aggregation, MetricQueryRequest, QueryRequest } from "./contract";
+import { MAX_QUERY_VERSIONS, type Aggregation, type MetricQueryRequest, type QueryRequest } from "./contract";
 import { executeDerivedQuery } from "./derived-service";
 import { resolveMetricVersions } from "./metadata";
 import { buildMetricVersionsQuery } from "./sql";
@@ -14,7 +14,6 @@ import type { Measurement, QueryResponse, QuerySeries, ResolvedMetricVersion } f
 import { parseSampledSeries } from "./sampling";
 
 type QueryRow = { selected_metric_id: string; bucket: string; projected_labels: Record<string, string>; value?: number | string; values?: Array<number | string>; top_values?: { item: string; count: number | string; error: number | string }[]; total?: number | string; complete?: number };
-export const MAX_QUERY_VERSIONS = 64;
 export type QueryDependencies = {
   resolve: typeof resolveMetricVersions;
   execute: typeof executeClickHouseQuery;
