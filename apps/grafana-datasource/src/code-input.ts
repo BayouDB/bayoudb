@@ -1,5 +1,5 @@
 import React from "react";
-import { autocompletion, type CompletionSource } from "@codemirror/autocomplete";
+import { autocompletion, pickedCompletion, type CompletionSource } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { defaultHighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
@@ -62,6 +62,14 @@ export function BayouCodeInput(props: CodeInputProps) {
           context.addEventListener("abort", () => {}, { onDocChange: true });
           return live.current.complete(context);
         }], maxRenderedOptions: 24, activateOnTyping: true }),
+        EditorState.transactionFilter.of(transaction => {
+          const picked = transaction.annotation(pickedCompletion);
+          if (!picked || !transaction.docChanged || !transaction.newDoc.eq(transaction.startState.doc)) return transaction;
+          // An identical pick still moves the cursor and closes completion,
+          // but must not map lint marks through a replacement.
+          return { selection: transaction.selection, effects: transaction.effects, scrollIntoView: transaction.scrollIntoView,
+            annotations: pickedCompletion.of(picked), userEvent: transaction.annotation(Transaction.userEvent) };
+        }),
         keymap.of([{ key: "Mod-Enter", run: () => { live.current.onApply(); return true; } }, ...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of(update => {
           if (update.docChanged && !update.state.doc.eq(update.startState.doc)

@@ -2,6 +2,7 @@ import { insertCompletionText, pickedCompletion, type Completion, type Completio
 import { MAX_QUERY_VERSIONS } from "../../web/lib/query/contract";
 import { parseOffsetDuration } from "../../web/lib/query/offset";
 import { parseBayouQL, MAX_BAYOUQL_LENGTH, type BayouQLAst, type BayouQLCatalog } from "./dsl";
+import { bareVariable } from "./dsl/syntax";
 import type { LabelDiscoveryTarget } from "./datasource";
 import { hasTemplate } from "./templating";
 import { selectedVersions, versionsAreCompatible } from "./metadata";
@@ -43,16 +44,35 @@ export type CodeCompletionSources = {
 // A recovery lexer only for completion positions. The compiler still owns
 // syntax and binding: suggestions must work even halfway through a token.
 const WORD = /^[A-Za-z_]\w*$/;
-const VARIABLE = /^(?:\$\w+|\$\{[^}\n]+\}|\[\[[^\]\n]+\]\])$/;
 const DELIMITED_VARIABLE_START = /^(?:\$\{|\[\[)/;
-// A bare closing delimiter (e.g. a predicate's `}`) needn't finish a reference.
-const BOUNDED_VARIABLE = /^(?:\$\{[^\s@{}\[\](),"]+\}|\[\[[^\s@{}\[\](),"]+\]\])$/;
+// The compiler permits punctuation inside format arguments. Require a name
+// and format prefix so an unfinished name cannot borrow a later clause's `}`.
+function completeVariable(value: string): boolean {
+  if (!bareVariable.test(value)) return false;
+  if (!DELIMITED_VARIABLE_START.test(value)) return true;
+  const body = value.slice(2, value.startsWith("${") ? -1 : -2);
+  return /^\w+(?::\w+(?::.*)?)?$/.test(body);
+}
 const RECOVERY_TOKEN = /"(?:[^"\\\n]|\\[^\n])*(?:"|\\?(?=\n|$))|\$\{[^}\n]*\}?|\[\[[^\]\n]*(?:\]\])?|\$\w*|\w+|[^\s]/g;
 type Token = { text: string; from: number; to: number };
 function text(token?: Token): string | undefined {
   if (!token) return undefined;
   if (!token.text.startsWith('"')) return token.text;
   try { return JSON.parse(token.text) as string; } catch { return undefined; }
+}
+
+function quotedSelectorEnd(source: string, token: Token, cursor: number, clause: string): number {
+  if (text(token) === undefined) return cursor;
+  const boundary = clause === "namespace" ? /\b(?:metric|derived|let)\b/
+    : clause === "metric" ? /[@{]|\bselect\b/
+    : /[@{]|\b(?:by|top|bottom|range|every|offset|sampling)\b/;
+  const tail = source.slice(cursor, token.to - 1);
+  const after = source.slice(token.to).trimStart();
+  // The apparent closing quote may open a later selector or predicate value.
+  // Check only the immediate selector continuation, not the whole draft.
+  const opensLaterString = /(?:[{(,]|\b(?:metric|derived))\s*$/.test(tail);
+  if (boundary.test(tail) && (opensLaterString || after && after.search(boundary) !== 0)) return cursor;
+  return token.to;
 }
 
 function valueCanEndAt(source: string, end: number): boolean {
@@ -70,6 +90,12 @@ function recoveryTokens(source: string, cursor?: number): Token[] {
     const token = { text: match[0], from: match.index, to: lexer.lastIndex };
     if (token.text === "(" && tokens.at(-1)?.text === "in") inValues = true;
     if (token.text === ")") inValues = false;
+    if (inValues && cursor !== undefined && token.from < cursor && cursor < token.to
+      && DELIMITED_VARIABLE_START.test(token.text) && /\)\s*}$/.test(token.text) && !valueCanEndAt(source, token.to)) {
+      // A predicate's final brace can look like the end of a format argument.
+      token.to = lexer.lastIndex = cursor;
+      token.text = source.slice(token.from, cursor);
+    }
     if (inValues && token.text.startsWith('"')) {
       const valid = text(token) !== undefined;
       // Even punctuation can start the next quoted value. If this quote
@@ -119,14 +145,16 @@ function analysisCallEnd(source: string, tokens: Token[], close: number): number
     case "union": case "intersection": case "difference": case "jaccard": case "intersection_ratio": {
       if (clause?.text !== "identity") return output.to;
       const value = tokens[close + 3];
-      if (value && (WORD.test(value.text) || /^\$\w+$/.test(value.text) || BOUNDED_VARIABLE.test(value.text)
+      if (value && (WORD.test(value.text) || completeVariable(value.text)
         || value.text.startsWith('"') && text(value) !== undefined)) return value.to;
       return clause.to;
     }
     case "time_to_threshold": case "compliance": case "burn_rate": case "budget_remaining": {
       if (clause?.text !== (output.text === "time_to_threshold" ? "threshold" : "objective")) return output.to;
-      const number = /^\s*(?:[+-]\s*)?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?![\w.])/.exec(source.slice(clause.to));
-      return number ? clause.to + number[0].length : clause.to;
+      // Like the compiler's number token, this may end just before a word.
+      // A duration suffix is part of that token but is not a numeric argument.
+      const number = /^\s*(?:[+-]\s*)?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?([smhdw])?/.exec(source.slice(clause.to));
+      return number && !number[1] ? clause.to + number[0].length : clause.to;
     }
     default: return end;
   }
@@ -139,8 +167,9 @@ function selector(tokens: Token[], start: number): { kind: BayouQLAst["namespace
     return value ? { kind: "id", value } : undefined;
   }
   const value = text(token);
-  if (!value || !token || !(WORD.test(token.text) || VARIABLE.test(token.text) || token.text.startsWith('"'))) return undefined;
-  return { kind: VARIABLE.test(token.text) ? "variable" : "name", value };
+  if (!value || !token) return undefined;
+  if (completeVariable(token.text)) return { kind: "variable", value };
+  return WORD.test(token.text) || token.text.startsWith('"') ? { kind: "name", value } : undefined;
 }
 
 function boundId<T>(choice: ReturnType<typeof selector>, entries: T[], id: (entry: T) => string, name: (entry: T) => string, resolve: (value: string) => string): string | undefined {
@@ -199,11 +228,7 @@ function catalogChoices<T>(entries: T[], name: (entry: T) => string, id: (entry:
     const label = name(entry);
     const insertion = JSON.stringify(label);
     const apply: Completion["apply"] = useId ? `id(${JSON.stringify(id(entry))})` : !accept ? insertion : (view, completion, from, to) => {
-      const spec = { ...insertCompletionText(view.state, insertion, from, to), annotations: pickedCompletion.of(completion) };
-      const transaction = view.state.update(spec);
-      // An identical completion should move the cursor, not remap lint marks.
-      if (transaction.newDoc.eq(view.state.doc)) view.dispatch({ ...spec, changes: undefined });
-      else view.dispatch(transaction);
+      view.dispatch({ ...insertCompletionText(view.state, insertion, from, to), annotations: pickedCompletion.of(completion) });
       accept(entry);
     };
     return { label, apply, type: "namespace", detail: useId ? id(entry) : undefined };
@@ -230,40 +255,39 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
     const from = partial?.from ?? context.pos;
     const to = partial?.to ?? context.pos;
     const prefix = source.slice(from, context.pos);
-    const replacementEnd = partial && (partial.text.startsWith('"') && text(partial) === undefined
-      || DELIMITED_VARIABLE_START.test(partial.text) && !BOUNDED_VARIABLE.test(partial.text)) ? context.pos : to;
+    let replacementEnd = to;
+    if (partial?.text.startsWith('"')) {
+      if (last === "namespace" || last === "metric" || last === "derived") replacementEnd = quotedSelectorEnd(source, partial, context.pos, last);
+      else if (text(partial) === undefined) replacementEnd = context.pos;
+    } else if (partial && DELIMITED_VARIABLE_START.test(partial.text) && !completeVariable(partial.text)) replacementEnd = context.pos;
     const matching = (options: Completion[], end = replacementEnd) => {
       const query = (prefix.startsWith('"') ? (text({ text: prefix.endsWith('"') && prefix.length > 1 ? prefix : `${prefix}"`, from, to }) ?? prefix.slice(1)) : prefix).toLowerCase();
       const filtered = options.filter(option => option.label.toLowerCase().includes(query) || option.detail?.toLowerCase().startsWith(query)).slice(0, 100);
       return context.aborted || !filtered.length ? null : { from, to: end, options: filtered, filter: false };
     };
-    const selectorEnd = () => {
-      // A later value's opening quote can look like the selector's closing
-      // quote. Prefer the authored prefix if only that repair parses.
-      return prefix.startsWith('"') && context.pos < replacementEnd && !parseBayouQL(source).ok
-        && parseBayouQL(`${source.slice(0, from)}"name"${source.slice(context.pos)}`).ok ? context.pos : replacementEnd;
-    };
     const functions = (options: Completion[], analysis = false) => {
-      // Suggestions insert whole calls, so replace any existing argument list.
-      let open = current + 1;
-      if (current < 0) {
-        if (last !== "select" && last !== "analysis" && last !== ",") return matching(options);
-        open = before.length;
-        if (WORD.test(tokens[open]?.text ?? "")) open++;
+      if (last !== "select" && last !== "analysis" && last !== ",") return matching(options);
+      const start = current < 0 ? before.length : current;
+      const first = tokens[start];
+      const namedCall = first && WORD.test(first.text) && (analysis ? ANALYSIS_FUNCTIONS : BAYOUQL_FUNCTIONS)
+        .some(({ label }) => label.startsWith(current < 0 ? `${first.text}(` : first.text));
+      if (current >= 0 && !namedCall && tokens[start + 1]?.text === "(") return null;
+      const open = namedCall ? start + 1 : start;
+      let end = replacementEnd;
+      // Calls have flat arguments. Do not scan through clauses to try to
+      // balance an incomplete call, or mistake `by (...)` for an argument list.
+      if (tokens[open]?.text === "(" && (namedCall || current < 0)) {
+        const args = analysis ? /^[\sA-D,]*\)/ : /^[\s\d.eE+,\-]*\)/;
+        const match = args.exec(source.slice(tokens[open]!.to));
+        if (!match) return null;
+        const closeEnd = tokens[open]!.to + match[0].length;
+        const close = tokens.findIndex(token => token.to === closeEnd);
+        if (close < 0) return null;
+        end = analysis ? analysisCallEnd(source, tokens, close) : closeEnd;
       }
-      if (tokens[open]?.text === "(") {
-        let depth = 0;
-        for (let i = open; i < tokens.length; i++) {
-          const token = tokens[i]!;
-          if (token.text === "(") depth++;
-          else if (token.text === ")" && --depth === 0) {
-            const joined = (last === "select" || last === "analysis") && before.at(-1)?.to === from;
-            return matching(joined ? options.map(option => ({ ...option, apply: ` ${option.label}` })) : options,
-              analysis ? analysisCallEnd(source, tokens, i) : token.to);
-          }
-        }
-      }
-      return matching(options);
+      const beforeSpace = (last === "select" || last === "analysis") && before.at(-1)?.to === from ? " " : "";
+      const afterSpace = /\w/.test(source.charAt(end)) ? " " : "";
+      return matching(beforeSpace || afterSpace ? options.map(option => ({ ...option, apply: `${beforeSpace}${option.label}${afterSpace}` })) : options, end);
     };
     const variables = sources.variables.map(({ value, label }) => ({ label: value, detail: label === value ? undefined : label, type: "variable" }));
     if (prefix.startsWith("$") || prefix.startsWith("[[")) {
@@ -281,7 +305,7 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       if (last === "namespace") {
         const prior = priorIdentities(sources.priorCatalog)?.namespaces;
         return matching([...catalogChoices(await sources.namespaces(), item => item.name, item => item.id,
-          item => conflictsWithPrior(prior?.get(item.name), item.id), sources.acceptCatalogName), ...variables], selectorEnd());
+          item => conflictsWithPrior(prior?.get(item.name), item.id), sources.acceptCatalogName), ...variables]);
       }
       const namespace = selector(before, 1);
       if (!namespace) return context.explicit ? matching(variables) : null;
@@ -303,7 +327,7 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
         const dynamicNamespace = hasTemplate(namespace.value);
         return matching([...catalogChoices(candidates, item => item.name, item => item.definitionId,
           item => dynamicNamespace || conflictsWithPrior(prior?.get(definitionIdentityKey(item)), item.definitionId),
-          sources.acceptCatalogName && (definition => sources.acceptCatalogName!(selectedNamespace, definition))), ...variables], selectorEnd());
+          sources.acceptCatalogName && (definition => sources.acceptCatalogName!(selectedNamespace, definition))), ...variables]);
       }
       if (metricAt === -1) return matching(["metric", "derived", "let"].map(label => ({ label, apply: `${label} ` })));
       const selected = selector(before, metricAt + 1);

@@ -100,8 +100,8 @@ test("bayouQLCompletion preserves selectors' following version and predicates wh
     ['namespace Production\nmetric ', '"Us', 'er @1 latency"', ' @3 {region in (EU)}\nselect avg()', metric.name, '"User latency"'],
     ['namespace Production\nmetric ', '[[reg', '', ' @3 {region in (EU)}\nselect avg()', '[[region]]', '[[region]]'],
     ['namespace Production\nmetric ', '${reg', '', ' @3 {region in (EU)}\nselect avg()', '${region}', '${region}'],
-    ['namespace Production\nmetric ', '${reg', 'ion:raw}', ' @3 {region in (EU)}\nselect avg()', '${region}', '${region}'],
-    ['namespace Production\nmetric ', '[[reg', 'ion:raw]]', ' @3 {region in (EU)}\nselect avg()', '[[region]]', '[[region]]'],
+    ['namespace Production\nmetric ', '${reg', 'ion:join:,}', ' @3 {region in (EU)}\nselect avg()', '${region}', '${region}'],
+    ['namespace Production\nmetric ', '[[reg', 'ion:join:,]]', ' @3 {region in (EU)}\nselect avg()', '[[region]]', '[[region]]'],
   ] as const;
   for (const [head, prefix, tail, suffix, label, insertion] of statements) {
     const source = head + prefix + tail + suffix;
@@ -110,6 +110,34 @@ test("bayouQLCompletion preserves selectors' following version and predicates wh
     const completed = source.slice(0, result!.from) + insertion + source.slice(result!.to);
     expect(completed).toBe(head + insertion + suffix);
     expect(parseBayouQL(completed).ok).toBe(true);
+  }
+});
+
+test("bayouQLCompletion finds the quoted selector boundary even with an unfinished select", async () => {
+  const { at } = completions();
+  const before = 'namespace Production metric "Us';
+  for (const suffix of [' @3 {region in ("EU")} select', ' @3 {region in ("select avg()")} select', ' @3 {region in ("']) {
+    for (const tail of ['', 'er @1 latency"']) {
+      const source = before + tail + suffix;
+      const result = await at(source, before.length);
+      expect(result?.options).toContainEqual(expect.objectContaining({ label: metric.name, apply: '"User latency"' }));
+      expect(result?.to).toBe(before.length + tail.length);
+    }
+  }
+});
+
+test("bayouQLCompletion distinguishes format arguments from a borrowed predicate brace", async () => {
+  const { at } = completions();
+  const head = 'namespace Production metric "User latency" {region in (';
+  for (const [prefix, tail, label, complete] of [
+    ['${reg', 'ion:join:,}', '${region}', true],
+    ['${reg', 'ion:join:,', '${region}', false],
+    ['[[reg', 'ion:join:,]]', '[[region]]', true],
+  ] as const) {
+    const pos = head.length + prefix.length;
+    const result = await at(head + prefix + tail + ')} select', pos);
+    expect(result?.options.map(option => option.label)).toContain(label);
+    expect(result?.to).toBe(pos + (complete ? tail.length : 0));
   }
 });
 
@@ -378,6 +406,24 @@ test("bayouQLCompletion replaces existing function calls without touching the su
   expect(source.slice(0, result!.from) + " avg()" + source.slice(result!.to)).toBe(`${metricPrefix}avg() by (region)`);
 });
 
+test("bayouQLCompletion inserts a missing function without consuming grouping or ranking", async () => {
+  const { at } = completions();
+  for (const list of ["", "avg(), "]) {
+    const head = `namespace Production metric "User latency" select ${list}`;
+    for (const suffix of ["by (region) top 5 by range", "top 5 by range"]) {
+      const source = head + suffix;
+      const result = await at(source, head.length);
+      const option = result?.options.find(({ label }) => label === "sum()");
+      expect(option).toBeDefined();
+      const completed = source.slice(0, result!.from) + (option!.apply ?? option!.label) + source.slice(result!.to);
+      expect(completed).toBe(head + "sum() " + suffix);
+      expect(parseBayouQL(completed).ok).toBe(true);
+    }
+  }
+  const incomplete = 'namespace Production metric "User latency" select av';
+  expect(await at(`${incomplete}( by (region)`, incomplete.length)).toBeNull();
+});
+
 test("bayouQLCompletion consumes analysis arguments before the real time mode and legend", async () => {
   const { at } = completions();
   const head = 'namespace Production let A = metric "User latency" @3 select count() let B = metric "User latency" @3 select count() analysis ';
@@ -386,6 +432,7 @@ test("bayouQLCompletion consumes analysis arguments before the real time mode an
     ["set", '(A, B) union identity legend', ' range legend "Real legend"', "set(A, B) intersection", "range"],
     ["set", '(A, B) difference identity "every"', ' every 5m legend "Window"', "set(A, B) intersection", "series"],
     ["set", '(A, B) jaccard identity $region', ' legend "Variable identity"', "set(A, B) intersection", "series"],
+    ["set", '(A, B) jaccard identity ${region:join:,}', ' legend "Formatted identity"', "set(A, B) intersection", "series"],
     ["slo", '(A, B) burn_rate objective +.9e+0', ' range legend "SLO"', "slo(A, B) compliance objective 0.99", "range"],
     ["correlation", '(A, B)', ' every 5m legend range', "correlation(A, B)", "series"],
   ] as const) {
@@ -399,6 +446,23 @@ test("bayouQLCompletion consumes analysis arguments before the real time mode an
   const source = head + 'set(A, B) intersection identity range unexpected legend "Still here"';
   const result = await at(source, head.length + "set".length);
   expect(source.slice(result!.to)).toBe(' unexpected legend "Still here"');
+});
+
+test("bayouQLCompletion replaces a number next to a time keyword", async () => {
+  const { at } = completions();
+  const head = 'namespace Production let A = metric "User latency" @3 select count() ';
+  const cases = [
+    [head + 'let B = metric "User latency" @3 select count() analysis ', 'slo', '(A, B) burn_rate objective 0.9', 'range', 'slo(A, B) compliance objective 0.99'],
+    [head + 'analysis ', 'trend', '(A) time_to_threshold threshold - 1.25e+2', 'every 5m', 'trend(A) slope'],
+  ] as const;
+  for (const [prefix, operation, argumentsText, suffix, label] of cases) {
+    const source = prefix + operation + argumentsText + suffix;
+    expect(parseBayouQL(source).ok).toBe(true);
+    const result = await at(source, prefix.length + operation.length);
+    expect(result?.options).toContainEqual(expect.objectContaining({ label, apply: `${label} ` }));
+    expect(result?.to).toBe(prefix.length + operation.length + argumentsText.length);
+    expect(parseBayouQL(prefix + label + " " + source.slice(result!.to)).ok).toBe(true);
+  }
 });
 
 test("draftTemplateContext detects draft-only variables recovering and changing multi-value selections without source edits", async () => {
@@ -492,6 +556,15 @@ test(codeMirrorEditorTest, async () => {
     expect(view.state.doc.toString()).toBe(invalid);
     expect(diagnosticCount(view.state)).toBe(1);
     expect(screen.getByRole("status").textContent).toContain('"missing" is not a grouping label');
+
+    const analysis = 'namespace Production let A = metric "User latency" @3 select count() let B = metric "User latency" @3 select count() analysis trend(A) slope';
+    setSource(analysis, analysis.indexOf("trend") + "trend".length);
+    await waitFor(() => expect(diagnosticCount(view.state)).toBe(1));
+    act(() => { startCompletion(view); });
+    await waitFor(() => expect(labels()).toContain("trend(A) slope"));
+    await act(async () => { await Bun.sleep(80); expect(acceptCompletion(view)).toBe(true); });
+    expect(view.state.doc.toString()).toBe(analysis);
+    expect(diagnosticCount(view.state)).toBe(1);
 
     const beforeValue = `${prefix} {region in (`;
     setSource(`${beforeValue})} select avg()`, beforeValue.length);
