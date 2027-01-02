@@ -1,6 +1,7 @@
 import { createOrganizationUsing, switchOrganization } from "../lib/auth/organizations";
 import { getSession } from "../lib/auth/session";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import * as authProvider from "../lib/auth/better-auth";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -253,9 +254,70 @@ describe("hosted MCP auth foundation", () => {
       }));
     };
 
-    const missingSession = await authorize({}, "");
+    const missingSession = await authorize({ X: "extension" }, "");
     expect(missingSession.status).toBe(302);
     expect(missingSession.headers.get("location")).toContain("/login?");
+
+    // Make the metadata endpoint fail only after the login challenge.
+    const { POST: login } = await import("../app/api/auth/login/route");
+    const signed = new URL(missingSession.headers.get("location")!, endpointOrigin).search.slice(1);
+    expect(await authProvider.validateSignedOAuthQuery(signed, authEnvironment.BAYOU_AUTH_SECRET)).toBe(signed);
+    expect(await authProvider.validateSignedOAuthQuery(signed + "&X=modified", authEnvironment.BAYOU_AUTH_SECRET)).toBeUndefined();
+    const resume = (password: string, identifier = "admin") => login(new Request(endpointOrigin + "/api/auth/login", {
+      method: "POST",
+      headers: { origin: endpointOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ identifier, password, oauth_query: signed }),
+    }));
+    expect((await resume("incorrect", "user@example")).status).toBe(401);
+    expect((await resume("incorrect")).status).toBe(401);
+    const attempts = await database.select().from(schema.loginThrottle);
+    expect(attempts.some((row) => row.failedAttempts === 1)).toBeTrue();
+    const sessions = await database.select().from(schema.session);
+    const create = authProvider.createBayouAuth;
+    let changed = false;
+    const unavailable = spyOn(authProvider, "createBayouAuth").mockImplementation((options) =>
+      create({ ...options, fetchClientMetadataResource: async () => changed
+        ? Response.json({ client_id: clientId, client_name: "MCP live client",
+          redirect_uris: ["https://client.example/changed"], grant_types: ["authorization_code"],
+          response_types: ["code"], token_endpoint_auth_method: "none" })
+        : new Response(null, { status: 503 }) }));
+    try {
+      expect((await resume(authEnvironment.BAYOU_ADMIN_PASSWORD)).status).toBe(502);
+      changed = true;
+      const rejected = await resume(authEnvironment.BAYOU_ADMIN_PASSWORD);
+      expect(rejected.status).toBe(502);
+      expect(rejected.headers.get("set-cookie")).toBeNull();
+      expect(unavailable).toHaveBeenCalledTimes(2);
+    } finally {
+      unavailable.mockRestore();
+    }
+    expect(await database.select().from(schema.loginThrottle)).toEqual(attempts);
+    expect(await database.select().from(schema.session)).toHaveLength(sessions.length);
+
+    const unsupported = await authorize({ prompt: "create" }, "");
+    expect(unsupported.status).toBe(400);
+    expect(await unsupported.json()).toMatchObject({ error: "invalid_request" });
+
+    const form = new URLSearchParams(authorizationParams);
+    form.set("prompt", "create");
+    const post = await auth.handler(new Request(
+      `${endpointOrigin}/api/auth/oauth2/authorize?resource=${encodeURIComponent(endpointOrigin + "/api/mcp")}`,
+      { method: "POST", body: form },
+    ));
+    expect(post.status).toBe(400);
+    expect(await post.json()).toMatchObject({ error: "invalid_request" });
+
+    form.delete("prompt");
+    const postAuthorization = (suffix: string) => auth.handler(new Request(
+      `${endpointOrigin}/api/auth/oauth2/authorize${suffix}`, { method: "POST", body: form },
+    ));
+    expect((await postAuthorization("")).headers.get("location")).toContain("/login?");
+    expect((await postAuthorization("?resource=other")).status).toBe(400);
+    form.set("resource", "other");
+    form.append("resource", endpointOrigin + "/api/mcp");
+    expect((await postAuthorization("")).status).toBe(400);
+    form.delete("resource");
+    expect((await postAuthorization("?resource=" + encodeURIComponent(endpointOrigin + "/api/mcp"))).status).toBe(400);
 
     const plainPkce = await authorize({ code_challenge_method: "plain" });
     expect(plainPkce.status).toBe(302);
@@ -807,6 +869,30 @@ describe("hosted MCP auth foundation", () => {
         resource: `${endpointOrigin}/api/mcp`,
         state: "demo-mcp-state",
       }).toString();
+      const { POST: login } = await import("../app/api/auth/login/route");
+      for (const reauthenticate of [false, true]) {
+        const url = new URL(authorization);
+        if (reauthenticate) url.searchParams.set("prompt", "login");
+        else url.searchParams.set("error", "display");
+        const challenge = await demoAuth.handler(new Request(url, {
+          headers: reauthenticate ? { cookie } : undefined,
+        }));
+        const redirect = new URL(challenge.headers.get("location")!, endpointOrigin);
+        expect(redirect.pathname).toBe("/login");
+        const response = await login(new Request(endpointOrigin + "/api/auth/login", {
+          method: "POST",
+          headers: { origin: endpointOrigin, "content-type": "application/json", ...(reauthenticate ? { cookie } : {}) },
+          body: JSON.stringify({
+            identifier: authEnvironment.BAYOU_ADMIN_USERNAME,
+            password: authEnvironment.BAYOU_ADMIN_PASSWORD,
+            oauth_query: redirect.search.slice(1),
+          }),
+        }));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("set-cookie")).toBeTruthy();
+        expect((await response.json()).url).toContain("/oauth/consent");
+      }
+
       const authorize = await demoAuth.handler(new Request(authorization, {
         headers: { cookie },
       }));

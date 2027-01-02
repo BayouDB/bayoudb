@@ -210,7 +210,12 @@ function required(name) {
 }
 
 const controlOrigin = () => required("BAYOU_CONTROL_PLANE_URL").replace(/\/$/, "");
-const publicControlOrigin = () => required("BAYOU_PUBLIC_URL").replace(/\/$/, "");
+export function demoRequestOrigin() {
+  const url = new URL(required("BAYOU_PUBLIC_URL"));
+  // The HTTP launcher accepts loopback directly. Docker remaps the public
+  // port and HTTPS terminates at Caddy, so both retain the public origin.
+  return process.env.BAYOU_DEMO_HOST && url.protocol === "http:" ? controlOrigin() : url.origin;
+}
 export function localEngineOrigin(bindAddress) {
   const origin = new URL(`http://${bindAddress}`);
   if (origin.hostname === "0.0.0.0") origin.hostname = "127.0.0.1";
@@ -221,7 +226,7 @@ const engineOrigin = () => localEngineOrigin(process.env.BAYOU_ENGINE_ADDR ?? "1
 
 export async function control(cookie, method, pathname, body) {
   const targetOrigin = controlOrigin();
-  const origin = publicControlOrigin();
+  const origin = demoRequestOrigin();
   const response = await fetch(`${targetOrigin}${pathname}`, {
     method,
     headers: { "content-type": "application/json", origin, ...(cookie ? { cookie } : {}) },
@@ -239,7 +244,7 @@ export async function control(cookie, method, pathname, body) {
 
 export async function login(identifier = required("BAYOU_ADMIN_USERNAME"), password = required("BAYOU_ADMIN_PASSWORD")) {
   const targetOrigin = controlOrigin();
-  const origin = publicControlOrigin();
+  const origin = demoRequestOrigin();
   const response = await fetch(`${targetOrigin}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json", origin },

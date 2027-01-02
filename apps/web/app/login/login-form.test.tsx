@@ -32,3 +32,21 @@ test("login sends the identifier wire contract and renders invalid credentials",
     globalThis.fetch = originalFetch;
   }
 });
+
+test.each([
+  [403, "configured control-plane URL"],
+  [429, "Too many sign-in attempts"],
+  [503, "Sign-in service is unavailable"],
+] as const)("login explains HTTP %i", async (status, message) => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = mock(async () => new Response(null, { status })) as unknown as typeof fetch;
+    const user = userEvent.setup();
+    render(<LoginForm initialIdentifier="admin" />);
+    await user.type(screen.getByLabelText("Password"), "test-password");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(message);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

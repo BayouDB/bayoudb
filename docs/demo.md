@@ -16,6 +16,12 @@ For a full day of traffic and local development, run `just demo` (or `just demo 
 **Economy** and **Live Ops**. The console contains **Starfall Arena events**, 18
 base metrics, and three saved equations in the default namespace.
 
+For HTTP sign-in, use the printed URL, localhost, 127.0.0.1 or the machine
+hostname (for example, `http://omarchy:3100` if it resolves on your network).
+Each host has a separate session. Use the printed URL for HTTPS and OAuth.
+`just demo --local` advertises loopback URLs and limits HTTP login hosts to
+loopback. Services still listen on network interfaces. Use a trusted network.
+
 If another service uses port 8080, run `just demo --local --engine-port 8081`.
 This overrides the engine port from `BAYOU_ENGINE_ADDR` for one run. The test
 sender, demo traffic and advertised ingest URL use the chosen port. The saved

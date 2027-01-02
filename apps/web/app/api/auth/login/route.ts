@@ -1,3 +1,5 @@
+import { APIError } from "better-auth/api";
+import { ApplicationError } from "@/lib/errors/application-error";
 import { NextResponse } from "next/server";
 
 import {
@@ -7,11 +9,13 @@ import {
   validateSignedOAuthQuery,
 } from "@/lib/auth/better-auth";
 import { checkLoginAttemptUsing, recordLoginAttemptUsing, withCredentialAdvisoryLockUsing } from "@/lib/auth/login-throttle";
+import { authorizationSucceeded } from "@/lib/auth/oauth-query";
 import { requireSameOrigin } from "@/lib/auth/request";
 import { loadBrowserPrincipalUsing, type BrowserAuthSession } from "@/lib/db/access-control";
 import { getSystemDb } from "@/lib/db/client";
 import { errorResponse } from "@/lib/errors/http";
 
+const LOCAL_SIGN_IN_ERRORS = new Set(["INVALID_EMAIL_OR_PASSWORD", "INVALID_EMAIL", "FAILED_TO_CREATE_SESSION"]);
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+$/;
 
 type LoginOutcome =
@@ -101,6 +105,7 @@ export async function POST(request: Request): Promise<Response> {
       let result: BetterAuthSignInResult;
       try {
         result = await auth.api.signInEmail({
+          ...(oauthQuery ? { request, asResponse: false as const } : {}),
           headers: request.headers,
           returnHeaders: true,
           body: {
@@ -109,10 +114,18 @@ export async function POST(request: Request): Promise<Response> {
             ...(oauthQuery ? { oauth_query: oauthQuery } : {}),
           },
         });
-      } catch {
-        return recordFailure();
+      } catch (error) {
+        if (!oauthQuery || (error instanceof APIError && LOCAL_SIGN_IN_ERRORS.has(error.body?.code ?? ""))) {
+          return recordFailure();
+        }
+        // The provider can fail after verifying credentials and issuing a
+        // session. Throw to roll back that session and leave throttling intact.
+        throw new ApplicationError("upstream", "Could not complete OAuth authorization");
       }
 
+      if (oauthQuery && !await authorizationSucceeded(result.response.url, config.publicUrl, oauthQuery, config.secret)) {
+        throw new ApplicationError("upstream", "Could not complete OAuth authorization");
+      }
       const sessionHeaders = cookieHeaders(result.headers);
       const authSession = await auth.api.getSession({ headers: sessionHeaders }) as BrowserAuthSession | null;
       const principal = await loadBrowserPrincipalUsing(transaction, authSession);

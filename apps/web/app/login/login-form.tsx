@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useState, useSyncExternalStore } from "react";
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useRouter } from "next/navigation";
 
@@ -9,7 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
+const subscribe = () => () => {};
+
 export function LoginForm({ oauthQuery, initialIdentifier }: { oauthQuery?: string; initialIdentifier?: string }) {
+  const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   const [visible, setVisible] = useState(false);
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +34,10 @@ export function LoginForm({ oauthQuery, initialIdentifier }: { oauthQuery?: stri
         }),
       });
       if (!response.ok) {
-        setError(response.status === 401 ? "Invalid username or password" : "Sign-in service is unavailable. Try again.");
+        if (response.status === 401) setError("Invalid username or password");
+        else if (response.status === 403) setError("Sign-in blocked. Open the configured control-plane URL and try again.");
+        else if (response.status === 429) setError("Too many sign-in attempts. Wait before trying again.");
+        else setError("Sign-in service is unavailable. Try again.");
         return;
       }
       const result: unknown = await response.json();
@@ -53,7 +59,8 @@ export function LoginForm({ oauthQuery, initialIdentifier }: { oauthQuery?: stri
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-5">
+    <form method="post" action="/api/auth/login" onSubmit={submit} className="grid gap-5">
+      <noscript>Enable JavaScript to sign in.</noscript>
       <Field>
         <FieldLabel className="text-sm" htmlFor="identifier">Email or administrator username</FieldLabel>
         <Input id="identifier" name="identifier" autoComplete="username" defaultValue={initialIdentifier} required />
@@ -72,7 +79,7 @@ export function LoginForm({ oauthQuery, initialIdentifier }: { oauthQuery?: stri
           <AlertDescription className="text-xs text-inherit">{error}</AlertDescription>
         </Alert>
       ) : null}
-      <Button className="w-full" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}{!pending && <ArrowRight />}</Button>
+      <Button className="w-full" type="submit" disabled={!hydrated || pending}>{pending ? "Signing in…" : "Sign in"}{!pending && <ArrowRight />}</Button>
     </form>
   );
 }

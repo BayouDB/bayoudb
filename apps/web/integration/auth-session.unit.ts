@@ -1,7 +1,9 @@
+import { hostname } from "node:os";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { readBayouAuthConfig } from "../lib/auth/better-auth";
 import { canonicalCredentialEmail, credentialDigest } from "../lib/auth/login-throttle";
+import { authorizationSucceeded } from "../lib/auth/oauth-query";
 import { requireSameOrigin } from "../lib/auth/request";
 import type { BrowserAuthSession } from "../lib/db/access-control";
 import type { Database } from "../lib/db/client";
@@ -168,6 +170,24 @@ describe("UI authentication", () => {
     }
   });
 
+  test("HTTP demo launcher matches the machine hostname, port and Origin together", () => {
+    process.env.BAYOU_DEMO_MODE = "1";
+    process.env.BAYOU_DEMO_HOST = "192.0.2.10";
+    process.env.BAYOU_PUBLIC_URL = "http://192.0.2.10:3100";
+    const machine = hostname().toLowerCase() + ":3100";
+    const check = (host: string, origin = "http://" + host) =>
+      requireSameOrigin(new Request("http://127.0.0.1:3100/api", { headers: { host, origin } }));
+    for (const host of [machine, "localhost:3100", "127.0.0.1:3100", "192.0.2.10:3100"]) check(host);
+    for (const host of ["other.test:3100", hostname() + ":3101"]) {
+      expect(() => check(host)).toThrow("Same-origin");
+    }
+    expect(() => check(machine, "http://192.0.2.10:3100")).toThrow("Same-origin");
+    expect(() => check(machine, "https://" + machine)).toThrow("Same-origin");
+    delete process.env.BAYOU_DEMO_MODE;
+    process.env.BAYOU_PUBLIC_URL = "http://127.0.0.1:3100";
+    expect(() => check(machine)).toThrow("Same-origin");
+  });
+
   test("accepts one LAN HTTP origin in exact demo mode without weakening same-origin checks", () => {
     process.env.BAYOU_PUBLIC_URL = "http://192.0.2.10:3100";
     process.env.BAYOU_DEMO_MODE = "1";
@@ -186,4 +206,17 @@ describe("UI authentication", () => {
       headers: { origin: "http://192.0.2.11:3100" },
     }))).toThrow("Same-origin");
   });
+});
+
+test("OAuth callback errors differ from registered query parameters", async () => {
+  const base = new URL("https://bayou.test");
+  const redirect = "https://client.example/callback?error=display";
+  const query = new URLSearchParams({ redirect_uri: redirect }).toString();
+  for (const suffix of ["&code=issued", "#code=issued"]) {
+    expect(await authorizationSucceeded(redirect + suffix, base, query, "test")).toBeTrue();
+  }
+  for (const suffix of ["&error=invalid_request", "#error=invalid_request", ""]) {
+    expect(await authorizationSucceeded(redirect + suffix, base, query, "test")).toBeFalse();
+  }
+  expect(await authorizationSucceeded("/oauth/consent?sig=signed", base, query, "test")).toBeTrue();
 });

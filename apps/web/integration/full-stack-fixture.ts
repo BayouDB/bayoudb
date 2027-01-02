@@ -134,9 +134,9 @@ export class FullStackFixture {
     this.nextDistDir = `.next-test-${token}`;
   }
 
-  static async start(options: { configureStorage?: boolean; publicOrigin?: string; release?: boolean } = {}): Promise<FullStackFixture> {
+  static async start(options: { configureStorage?: boolean; publicHost?: string; publicOrigin?: string; release?: boolean } = {}): Promise<FullStackFixture> {
     const [controlPort, enginePort, grpcPort] = await Promise.all([ephemeralPort(), ephemeralPort(), ephemeralPort()]);
-    const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort, `127.0.0.1:${grpcPort}`, options.publicOrigin, options.release);
+    const fixture = new FullStackFixture(safeRunToken(), controlPort, enginePort, `127.0.0.1:${grpcPort}`, options.publicOrigin ?? (options.publicHost ? `http://${options.publicHost}:${controlPort}` : undefined), options.release);
     try {
       await fixture.initializeDatabases();
       fixture.configureProcessEnvironment();

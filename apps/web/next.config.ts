@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { hostname } from "node:os";
 import path from "node:path";
 
 const nextConfig: NextConfig = {
@@ -27,7 +28,7 @@ const nextConfig: NextConfig = {
     "localhost",
     "127.0.0.1",
     ...(process.env.BAYOU_DEMO_MODE === "1" && process.env.BAYOU_DEMO_HOST
-      ? [process.env.BAYOU_DEMO_HOST]
+      ? [process.env.BAYOU_DEMO_HOST, hostname().toLowerCase()]
       : []),
   ],
 };

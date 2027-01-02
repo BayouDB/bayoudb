@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   control,
+  demoRequestOrigin,
   defaultNamespaceId,
   ensureDemoCatalog,
   ensureIngestionKey,
@@ -43,7 +44,7 @@ async function save(state) {
 async function switchOrganization(cookie, organizationId) {
   const response = await fetch(`${controlOrigin()}/api/control/organizations/switch`, {
     method: "POST",
-    headers: { cookie, origin: publicOrigin(), "content-type": "application/json" },
+    headers: { cookie, origin: demoRequestOrigin(), "content-type": "application/json" },
     body: JSON.stringify({ organizationId }),
   });
   const nextCookie = response.headers.get("set-cookie")?.split(";", 1)[0];

@@ -175,6 +175,10 @@ function isHttpLoopbackRedirect(value: unknown): boolean {
   }
 }
 
+function requestsCreation(...prompts: unknown[]) {
+  return prompts.flat().some((value) => typeof value === "string" && value.split(/\s+/).includes("create"));
+}
+
 export async function validateSignedOAuthQuery(
   value: unknown,
   secret: string,
@@ -182,6 +186,7 @@ export async function validateSignedOAuthQuery(
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !value) return undefined;
   const params = new URLSearchParams(value);
+  if (requestsCreation(params.getAll("prompt"))) return undefined;
   const signatures = params.getAll("sig");
   const expiry = Number(params.get("exp"));
   const signature = signatures[0];
@@ -192,9 +197,11 @@ export async function validateSignedOAuthQuery(
     expiry * 1000 < Date.now()
   ) return undefined;
   params.delete("sig");
+  // Use the provider's ordinal ordering, independent of the server locale.
+  const compare = (a: string, b: string) => a === b ? 0 : a < b ? -1 : 1;
   const canonical = new URLSearchParams(
     [...params.entries()].sort(([keyA, valueA], [keyB, valueB]) =>
-      keyA === keyB ? valueA.localeCompare(valueB) : keyA.localeCompare(keyB)),
+      keyA === keyB ? compare(valueA, valueB) : compare(keyA, keyB)),
   ).toString();
   const expected = await makeSignature(canonical, secret);
   return constantTimeEqual(signature, expected) ? value : undefined;
@@ -326,7 +333,20 @@ function createBayouAuthOptions(
           return { context: { body: { ...context.body, application_type: "native" } } };
         }
         if (context.path !== "/oauth2/authorize") return;
-        if (context.query?.resource !== config.resource) {
+        const prompts = new URL(context.request?.url ?? config.publicUrl).searchParams.getAll("prompt");
+        if (requestsCreation(prompts, context.query?.prompt, context.body?.prompt)) {
+          throw new APIError("BAD_REQUEST", {
+            error: "invalid_request",
+            message: "OAuth account creation is not supported",
+          });
+        }
+        // The provider takes initial POST parameters from the form. Internal
+        // continuations carry the original login request and a parsed query.
+        const form = context.request?.method === "POST" &&
+          new URL(context.request.url).pathname.replace(/\/+$/, "").endsWith("/oauth2/authorize");
+        const resource = form ? context.body?.resource : context.query?.resource;
+        if (resource !== config.resource ||
+            (context.query?.resource !== undefined && context.query.resource !== config.resource)) {
           throw new APIError("BAD_REQUEST", {
             message: "OAuth authorization requires the canonical MCP resource",
           });
@@ -335,6 +355,21 @@ function createBayouAuthOptions(
     },
     databaseHooks: sessionHooks(database),
     plugins: [
+      {
+        id: "bayou-authorization-form",
+        async onRequest(request) {
+          const url = new URL(request.url);
+          if (request.method !== "POST" || url.pathname.replace(/\/+$/, "") !== AUTH_BASE_PATH + "/oauth2/authorize") return;
+          // Read all form entries before better-call collapses repeated keys.
+          const form = await request.clone().formData().catch(() => null);
+          const resources = form?.getAll("resource") ?? [];
+          if (resources.length !== 1 || resources[0] !== config.resource ||
+              url.searchParams.getAll("resource").some((value) => value !== config.resource) ||
+              requestsCreation(form?.getAll("prompt"))) {
+            return { response: Response.json({ error: "invalid_request" }, { status: 400 }) };
+          }
+        },
+      },
       organization({ allowUserToCreateOrganization: false }),
       jwt(),
       mcp({
