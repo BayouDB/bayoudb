@@ -342,6 +342,18 @@ test("bayouQLCompletion omits unrepresentable literal references but still offer
   expect(result?.options.map(option => option.label)).toEqual(['a, v"', "android", "$region", "$ns"]);
 });
 
+test("bayouQLCompletion pins standalone current discovery and preserves historical and all selectors", async () => {
+  const { at, values, datasource } = completions();
+  datasource.getQueryDefinitions = async () => [{ ...metric, versions: [{ ...metric.versions[0]!, version: 2 }, ...metric.versions] }];
+  const selector = 'namespace Production metric "User latency"';
+  for (const version of ["", " @current", " @3", " @2", " @all"]) {
+    expect((await at(`${selector}${version} {region in (`))?.options.map(option => option.label)).toContain("android");
+  }
+  expect(values.map(({ target }) => target.version)).toEqual([
+    { mode: "number", number: 3 }, { mode: "number", number: 2 }, { mode: "all" },
+  ]); // Implicit current, explicit current, and a pin to the same version share a lookup.
+});
+
 test("bayouQLCompletion retains global and input offsets while editing an empty predicate", async () => {
   const { at, values } = completions();
   const before = 'namespace "Production"\nlet A = metric "User latency" @current {platform in ("desktop"), region in (';

@@ -308,7 +308,7 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       const offset = (value: string | number | undefined) => parseOffsetDuration(typeof value === "string" ? sources.resolveTemplate(value) : value) ?? 0;
       const offsetSeconds = offset(input?.offset?.value) + offset(query?.offset?.value);
       const discoveryNumber = derivedShape ? ("version" in derivedShape ? derivedShape.version : derivedShape.currentVersion)
-        : input && version.mode === "current" ? definition.currentVersion : undefined;
+        : version.mode === "current" ? versions[0]?.version : undefined;
       const discoveryVersion = discoveryNumber === undefined ? version : { mode: "number" as const, number: discoveryNumber };
       const values = await sources.labelValues({ refId: "BayouQL completion", namespaceId, sourceKind: kind,
         definitionId: definition.definitionId, version: discoveryVersion, filters, ...(offsetSeconds ? { offsetSeconds } : {}),

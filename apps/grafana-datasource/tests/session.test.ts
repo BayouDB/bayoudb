@@ -400,6 +400,48 @@ test("derived discovery invalidates in-flight results when selected metadata cha
   expect(key(series)).not.toBe(key(range));
 });
 
+test("metric label discovery pins the metadata version without changing the chart selector", async () => {
+  const earliest = metric(defaultNamespace.id, "errors");
+  const first = { ...earliest.versions[0]!, labels: [{ name: "region", path: "region" }] };
+  const second = { ...first, version: 2, valueType: "string" as const };
+  let definition = { ...earliest, versions: [first] };
+  const query: BayouQuery = { refId: "A", namespaceId: definition.namespaceId, definitionId: definition.definitionId,
+    version: { mode: "current" }, filters: [{ label: "region", op: "in", values: [] }] };
+  const versions: Array<[BayouQuery["version"], string]> = [];
+  const session = new EditorSession({
+    datasource: { getNamespaces: async () => [defaultNamespace], getQueryDefinitions: async () => [definition],
+      getLabelValues: async (target, _label, type) => { versions.push([target.version, type]); return [type]; } },
+    query: () => query, range: () => ({ from: new Date(0), to: new Date(60_000) }), commit: () => {}, changed: () => {},
+  });
+  await session.start();
+  const context = session.labelDiscoveryContext();
+  session.refreshLabelValues();
+  await settle();
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(query, "region", undefined, { version: 1 }))).toEqual(["numeric"]);
+  session.synchronizeQuery({ ...query, version: { mode: "all" } });
+  session.refreshLabelValues();
+  await settle();
+  session.synchronizeQuery(query);
+
+  definition = { ...definition, currentVersion: 2, versions: [first, second] };
+  session.retryDefinitions();
+  await settle();
+  expect(session.labelDiscoveryContext()).not.toBe(context);
+  session.refreshLabelValues();
+  await settle();
+  expect([...session.snapshot().labelValues]).toEqual([[labelDiscoveryKey(query, "region", undefined, { version: 2 }), ["string"]]]);
+  expect(session.query()).toBe(query);
+  expect(query.version).toEqual({ mode: "current" });
+
+  session.patchTarget({ version: { mode: "number", number: 1 } });
+  session.refreshLabelValues();
+  await settle();
+  expect(versions).toEqual([
+    [{ mode: "number", number: 1 }, "numeric"], [{ mode: "all" }, "numeric"],
+    [{ mode: "number", number: 2 }, "string"], [{ mode: "number", number: 1 }, "numeric"],
+  ]);
+});
+
 test("discovery retries failures explicitly and updates when another filter narrows the input", async () => {
   let calls = 0;
   const initial: BayouQuery = { refId: "A", namespaceId: defaultNamespace.id, definitionId: "errors", filters: [{ label: "region", op: "in", values: [] }] };
@@ -411,7 +453,7 @@ test("discovery retries failures explicitly and updates when another filter narr
   await session.start();
   session.refreshLabelValues();
   await settle();
-  const key = labelDiscoveryKey(initial, "region");
+  const key = labelDiscoveryKey(initial, "region", undefined, { version: 1 });
   expect(session.snapshot().labelErrors.get(key)).toBe("Discovery unavailable");
   session.refreshLabelValues();
   expect(calls).toBe(1); // Do not loop on a failed request.
@@ -428,7 +470,7 @@ test("discovery retries failures explicitly and updates when another filter narr
   await settle();
   expect(calls).toBe(4);
   expect(session.snapshot().labelValues.has(key)).toBe(false);
-  expect(session.snapshot().labelValues.get(labelDiscoveryKey(session.query(), "region"))).toEqual(["us"]);
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(session.query(), "region", undefined, { version: 1 }))).toEqual(["us"]);
 });
 
 test("templated namespaces and definitions survive discovery and unavailable selections", async () => {
@@ -476,7 +518,7 @@ test("changing a parent variable invalidates label suggestions even when saved t
   region = "eu";
   session.refreshLabelValues(); await settle();
   expect(requests).toBe(4);
-  expect(session.snapshot().labelValues.get(labelDiscoveryKey(query, "host"))).toEqual(["eu"]);
+  expect(session.snapshot().labelValues.get(labelDiscoveryKey(query, "host", undefined, { version: 1 }))).toEqual(["eu"]);
 });
 
 test("label discovery invalidates on resolved predicates and offsets despite unresolved chart grouping", async () => {
@@ -503,7 +545,7 @@ test("label discovery invalidates on resolved predicates and offsets despite unr
   expect(() => templating.query(query)).toThrow("$unresolved");
   await session.start();
   session.refreshLabelValues(); await settle();
-  const hostKey = labelDiscoveryKey(query, "$label");
+  const hostKey = labelDiscoveryKey(query, "$label", undefined, { version: 1 });
   expect(session.snapshot().labelValues.get(hostKey)).toEqual(["us"]);
   variables.region = ["eu", "apac"];
   session.refreshLabelValues(); await settle();

@@ -474,6 +474,34 @@ test("Apply replaces cached lint and completion metadata with the newly publishe
   } finally { editor.close(); }
 });
 
+test("Code drops Apply and Format errors after the same draft validates against refreshed discovery", async () => {
+  for (const action of ["Apply & Run", "Format"]) {
+    const editor = await codeEditor();
+    try {
+      editor.click("Code");
+      editor.replaceCatalog(definitions.slice(0, 1));
+      const source = 'namespace Production metric checkout_revenue select sum()';
+      editor.edit(source);
+      editor.click(action);
+      await Bun.sleep(0);
+      editor.redraw();
+      expect(editor.text()).toContain('Unavailable metric: "checkout_revenue"');
+      expect(editor.input().props.diagnostics).toHaveLength(1);
+
+      editor.replaceCatalog(definitions);
+      editor.props.catalog = { ...editor.props.catalog, definitions };
+      editor.redraw();
+      await Bun.sleep(320);
+      editor.redraw();
+      expect(editor.input().props.source).toBe(source);
+      expect(editor.input().props.diagnostics).toEqual([]);
+      expect(editor.text()).toContain("BayouQL draft is valid.");
+      expect(editor.text()).not.toContain("Unavailable metric");
+      expect(editor.applied).toEqual([]);
+    } finally { editor.close(); }
+  }
+});
+
 test("Builder disables pinned copy only for active selector templates", async () => {
   const equation = { expression: "A", inputs: [{ slot: 0, definitionId: 'prefix-$metric', version: 1, aggregation: { kind: "sum" as const }, filters: [], groupBy: [] }] };
   for (const query of [{ ...baseQuery, namespaceId: "$namespace" }, { ...baseQuery, definitionId: "$metric" }, { ...baseQuery, sourceKind: "inline_equation" as const, equation }]) {
@@ -1590,6 +1618,27 @@ test("Builder discovers filter values using the selected derived version, not th
     await Bun.sleep(0);
     expect(options().props.options.map(({ value }) => value)).toEqual(["current"]);
     expect(getLabelValues).toHaveBeenCalledTimes(2);
+  } finally { editor.close(); }
+});
+
+test("Builder keeps filter suggestions when Current and a pin select the same derived version", async () => {
+  const query: BayouQuery = { ...derivedQuery, filters: [{ label: "region", op: "in", values: [] }] };
+  const getLabelValues = mock(async () => ["EU"]);
+  const editor = await targetEditor(query, { getLabelValues });
+  const options = () => dropdown(editor.redraw().tree, "bayou-filter-0-value").props.options.map(({ value }) => value);
+  try {
+    options();
+    await Bun.sleep(0);
+    expect(options()).toEqual(["EU"]);
+    const version = `v:${derivedDefinition.currentVersion}`;
+    for (const choice of [version, "current"]) {
+      choose(dropdown(editor.redraw().tree, "bayou-version"), choice);
+      expect(options()).toEqual(["EU"]);
+      expect(getLabelValues).toHaveBeenCalledTimes(1);
+    }
+    expect(editor.commits.map(target => target.version)).toEqual([
+      { mode: "number", number: derivedDefinition.currentVersion }, { mode: "current" },
+    ]);
   } finally { editor.close(); }
 });
 

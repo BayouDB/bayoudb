@@ -75,13 +75,11 @@ export const INITIAL_SESSION_STATE: EditorSessionState = {
 };
 
 /** Discover an equation input through the same bounded metric query as the catalog. */
-function labelDiscoveryTarget(query: BayouQuery, slot?: number, derived?: DerivedLabelDiscovery): LabelDiscoveryTarget | undefined {
+function labelDiscoveryTarget(query: BayouQuery, slot?: number, discovery?: CatalogLabelDiscovery): LabelDiscoveryTarget | undefined {
   if (slot === undefined) {
     if (query.sourceKind === "inline_equation" || query.sourceKind === "analysis") return undefined;
-    // Use the version that supplied the dimensions and time mode, even if the chart follows current.
-    return query.sourceKind === "derived_metric" && derived
-      ? { ...query, version: { mode: "number", number: derived.version }, discoveryTimeMode: derived.timeMode }
-      : query;
+    // Use the version that supplied the labels or dimensions, even if the chart follows current.
+    return discovery ? { ...query, version: { mode: "number", number: discovery.version }, discoveryTimeMode: discovery.timeMode } : query;
   }
   const input = (query.sourceKind === "analysis" ? query.analysis : query.equation)?.inputs.find((item) => item.slot === slot);
   if (!input?.definitionId || !input.version) return undefined;
@@ -91,11 +89,11 @@ function labelDiscoveryTarget(query: BayouQuery, slot?: number, derived?: Derive
 }
 
 /** The selected published version can change even while the chart follows current. */
-export type DerivedLabelDiscovery = { version: number; timeMode: BayouTimeMode };
+export type CatalogLabelDiscovery = { version: number; timeMode?: BayouTimeMode };
 
 /** A label shared by two inputs can still have entirely different values. */
-export function labelDiscoveryKey(query: BayouQuery, label: string, slot?: number, derived?: DerivedLabelDiscovery): string {
-  const target = labelDiscoveryTarget(query, slot, derived);
+export function labelDiscoveryKey(query: BayouQuery, label: string, slot?: number, discovery?: CatalogLabelDiscovery): string {
+  const target = labelDiscoveryTarget(query, slot, discovery);
   return JSON.stringify([target?.namespaceId, target?.sourceKind ?? "metric", target?.definitionId,
     target?.version ?? { mode: "current" }, target?.discoveryTimeMode,
     query.offsetSeconds, target?.offsetSeconds, label,
@@ -545,7 +543,7 @@ export class EditorSession {
     this.commit(target, run);
   }
 
-  /** Choosing a definition or a version invalidates the values discovered under the old one. */
+  /** A catalog scope reset drops old suggestions and closes the function editor. */
   clearSelectionState(): void {
     ++this.labelGeneration;
     this.labelContext = "";
@@ -560,11 +558,27 @@ export class EditorSession {
     this.set({ explorer: { ...this.state.explorer, ...changes } });
   }
 
-  /** Keep the Builder effect and the session cache on the same discovery keys. */
-  labelDiscoveryContext(derived?: DerivedLabelDiscovery): string {
+  private labelDiscoveryDefinition(query: BayouQuery): BayouDefinitionMetadata | undefined {
+    const namespaceId = canonicalSelectorId(this.resolved(query.namespaceId ?? ""));
+    const definitionId = canonicalSelectorId(this.resolved(query.definitionId ?? ""));
+    return this.state.definitions.find(item => item.namespaceId === namespaceId && item.definitionId === definitionId
+      && item.kind === (query.sourceKind ?? "metric"));
+  }
+
+  catalogLabelDiscovery(derived?: CatalogLabelDiscovery): CatalogLabelDiscovery | undefined {
     const query = this.query();
+    if (query.sourceKind === "derived_metric") return derived;
+    if ((query.sourceKind ?? "metric") !== "metric" || (query.version && query.version.mode !== "current")) return undefined;
+    const definition = this.labelDiscoveryDefinition(query);
+    return definition?.kind === "metric" ? { version: definition.currentVersion } : undefined;
+  }
+
+  /** Keep the Builder effect and the session cache on the same discovery keys. */
+  labelDiscoveryContext(derived?: CatalogLabelDiscovery): string {
+    const query = this.query();
+    const discovery = this.catalogLabelDiscovery(derived);
     return JSON.stringify(labelRequests(query).map(({ label, slot }) => [
-      labelDiscoveryKey(query, label, slot, derived), this.resolvedLabelDiscoveryKey(query, label, slot, derived),
+      labelDiscoveryKey(query, label, slot, discovery), this.resolvedLabelDiscoveryKey(query, label, slot, discovery),
     ]));
   }
 
@@ -578,8 +592,8 @@ export class EditorSession {
     return (this.resolveOffset(query.offsetSeconds) ?? 0) + (offset ?? 0) || undefined;
   }
 
-  private resolvedLabelDiscoveryKey(query: BayouQuery, label: string, slot?: number, derived?: DerivedLabelDiscovery): unknown {
-    const target = labelDiscoveryTarget(query, slot, derived);
+  private resolvedLabelDiscoveryKey(query: BayouQuery, label: string, slot?: number, discovery?: CatalogLabelDiscovery): unknown {
+    const target = labelDiscoveryTarget(query, slot, discovery);
     if (!target) return;
     const resolvedLabel = this.resolved(label);
     // Match the datasource's discovery scope, not the chart's: rollups,
@@ -600,7 +614,7 @@ export class EditorSession {
   }
 
   /** Restored rows load immediately; changing source, filters, or time invalidates discovery. */
-  refreshLabelValues(derived?: DerivedLabelDiscovery): void {
+  refreshLabelValues(derived?: CatalogLabelDiscovery): void {
     const query = this.query();
     const { from, to } = this.host.range();
     const context = JSON.stringify([this.generation, from.getTime(), to.getTime(), this.labelDiscoveryContext(derived)]);
@@ -609,19 +623,20 @@ export class EditorSession {
       this.labelContext = context;
       this.set({ labelValues: new Map(), loadingLabels: new Set(), labelErrors: new Map() });
     }
+    const discovery = this.catalogLabelDiscovery(derived);
     for (const { label, slot } of labelRequests(query)) {
-      const key = labelDiscoveryKey(query, label, slot, derived);
+      const key = labelDiscoveryKey(query, label, slot, discovery);
       if (!this.state.labelValues.has(key) && !this.state.labelErrors.has(key)) this.loadLabelValues(label, slot, derived);
     }
   }
 
-  loadLabelValues(label: string, slot?: number, derived?: DerivedLabelDiscovery): void {
+  loadLabelValues(label: string, slot?: number, derived?: CatalogLabelDiscovery): void {
     const current = this.query();
-    const query = labelDiscoveryTarget(current, slot, derived);
-    const key = labelDiscoveryKey(current, label, slot, derived);
+    const version = this.catalogLabelDiscovery(derived);
+    const query = labelDiscoveryTarget(current, slot, version);
+    const key = labelDiscoveryKey(current, label, slot, version);
     if (!query || !isConfiguredTarget(query) || this.state.loadingLabels.has(key)) return;
-    const definition = this.state.definitions.find((item) => item.definitionId === canonicalSelectorId(this.resolved(query.definitionId ?? ""))
-      && item.kind === (query.sourceKind ?? "metric"));
+    const definition = this.labelDiscoveryDefinition(query);
     if (!definition) return;
     // A historical pin must wait for its own shape; the current definition may
     // require a different time mode.

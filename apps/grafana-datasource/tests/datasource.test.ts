@@ -650,7 +650,10 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   const { BayouDataSource } = await import("../src/datasource");
   const requests: Recorded[] = [];
   const definitions = [
-    { kind: "metric", definitionId: "metric-id", name: "Latency", currentVersion: 1, versions: [{ version: 1, valueType: "numeric", labels: [{ name: "region" }, { name: "host" }] }] },
+    { kind: "metric", definitionId: "metric-id", name: "Latency", currentVersion: 3, versions: [
+      { version: 1, valueType: "numeric", labels: [{ name: "legacy" }] },
+      { version: 3, valueType: "string", labels: [{ name: "region" }, { name: "host" }] },
+    ] },
     { kind: "derived_metric", definitionId: TEAM_A, name: "Ratio", currentVersion: 4, dimensions: [{ name: "region" }], analysis: { timeMode: "series" } },
   ];
   const service = templateService({ namespace: PLATFORM, metric: "metric-id", region: ["us,east", "eu"], host: [] });
@@ -667,7 +670,8 @@ test("query variables return named IDs, labels, and time-scoped values filtered 
   expect(await datasource.metricFindQuery({ ...query, queryType: "label_values", label: "host", filters: [{ label: "region", op: "in", values: ["$region"] }] },
     { range: { from: { toDate: () => from }, to: { toDate: () => to } } })).toEqual([{ text: "a", value: "a" }, { text: "z", value: "z" }]);
   expect(requests.at(-1)!.data).toMatchObject({ namespaceId: PLATFORM, timeMode: "range", from: from.toISOString(), to: to.toISOString(),
-    source: { definitionId: "metric-id", aggregation: { kind: "count" } }, groupBy: ["host"], filters: [{ label: "region", op: "in", values: ["us,east", "eu"] }] });
+    source: { definitionId: "metric-id", version: { mode: "number", number: 3 }, aggregation: { kind: "approx_distinct" } },
+    groupBy: ["host"], filters: [{ label: "region", op: "in", values: ["us,east", "eu"] }] });
   expect(await datasource.metricFindQuery({ ...query, queryType: "labels", definitionId: TEAM_A, sourceKind: "derived_metric" })).toEqual([{ text: "region", value: "region" }]);
   await datasource.metricFindQuery({ ...query, queryType: "label_values", definitionId: TEAM_A, sourceKind: "derived_metric", label: "region",
     filters: [{ label: "region", op: "not_in", values: ["eu"] }] }, { range: { from: { toDate: () => from }, to: { toDate: () => to } } });

@@ -135,7 +135,7 @@ export class BayouDataSource extends DataSourceApi<BayouQuery, BayouOptions> {
     if (!labels.some(({ name }) => name === label)) throw new Error(`Variable query label ${label} is not declared by the selected definition`);
     if (!options.range) throw new Error("Label-value variables require a dashboard time range");
     const values = await this.fetchLabelValues({ refId: query.refId, namespaceId, definitionId, sourceKind: definition.kind,
-      version: definition.kind === "derived_metric" ? { mode: "number", number: definition.currentVersion } : { mode: "current" },
+      version: { mode: "number", number: definition.currentVersion },
       filters: template.filters(query.filters),
       discoveryTimeMode: definition.kind === "derived_metric" ? definition.analysis?.timeMode : undefined }, label, metadata?.valueType ?? "numeric",
       options.range.from.toDate(), options.range.to.toDate());

@@ -17,7 +17,7 @@ import { bucketSeconds, MAX_ROLLUP_SECONDS } from "./interval";
 import { DEFAULT_PERCENTILES, targetAggregations } from "./contract";
 import { compatibleGranularity, defaultAggregations, durationFits, selectedVersions, versionsAreCompatible } from "./metadata";
 import { chartGranularity, TargetValidationError, unavailableDependency, validateChartTarget, validateDerivedTarget, validateMetricTarget, validateMetricVersions, type DerivedShape } from "./target-validation";
-import type { DerivedLabelDiscovery, EditorSessionState, ExplorerState } from "./session";
+import type { CatalogLabelDiscovery, EditorSessionState, ExplorerState } from "./session";
 import { codeDraftTargetKey, EditorSession, INITIAL_SESSION_STATE, labelDiscoveryKey } from "./session";
 import type {
   BayouAnalysis,
@@ -64,7 +64,7 @@ type QueryEditorFormProps = {
   derivedVersionSelection?: { loading: boolean; error?: string };
   loading: boolean;
   definitionsError: string | null;
-  derivedLabelDiscovery?: DerivedLabelDiscovery;
+  catalogLabelDiscovery?: CatalogLabelDiscovery;
   labelValues: ReadonlyMap<string, string[]>;
   loadingLabels: ReadonlySet<string>;
   labelErrors: ReadonlyMap<string, string>;
@@ -674,7 +674,7 @@ export function QueryEditorForm({
   derivedVersionSelection,
   loading,
   definitionsError,
-  derivedLabelDiscovery,
+  catalogLabelDiscovery,
   labelValues,
   loadingLabels,
   labelErrors,
@@ -1101,7 +1101,7 @@ export function QueryEditorForm({
       incompleteFilters ? h("span", { style: STYLES.muted }, `${incompleteFilters} filter${incompleteFilters === 1 ? "" : "s"} without a value ${incompleteFilters === 1 ? "is" : "are"} ignored`) : null,
     ),
     ...filters.map((filter, index) => {
-      const key = labelDiscoveryKey(query, filter.label, undefined, derivedLabelDiscovery);
+      const key = labelDiscoveryKey(query, filter.label, undefined, catalogLabelDiscovery);
       return h("div", { key: `${index}:${filter.label}`, style: STYLES.subRow },
         h(Dropdown, {
           id: `bayou-filter-${index}-label`,
@@ -1649,7 +1649,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       : { loading: true }
     : undefined;
   const discoveryShape = target.version?.mode === "all" ? undefined : historicalDerived ? historicalDerived.version : derived;
-  const derivedLabelDiscovery: DerivedLabelDiscovery | undefined = discoveryShape && !unavailableDependencyError(discoveryShape) ? {
+  const derivedLabelDiscovery: CatalogLabelDiscovery | undefined = discoveryShape && !unavailableDependencyError(discoveryShape) ? {
     version: "version" in discoveryShape ? discoveryShape.version : discoveryShape.currentVersion,
     timeMode: discoveryShape.analysis?.timeMode ?? "range",
   } : undefined;
@@ -1704,7 +1704,8 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
     const pending = pendingDefinition.current;
     const catalog = next.sourceKind !== "inline_equation" && next.sourceKind !== "analysis";
     if ("definitionId" in changes || "version" in changes) {
-      session.clearSelectionState();
+      // Label discovery invalidates on effective keys, not authored selector changes.
+      session.setEditingFunctionIndex(null);
       setVersionSelection(null);
       ++versionRequest.current;
     }
@@ -1817,7 +1818,7 @@ export function QueryEditor({ query, datasource, range, onChange, onRunQuery }: 
       namespacesError: state.namespacesError,
       definitions: state.definitions,
       historicalDerived,
-      derivedLabelDiscovery,
+      catalogLabelDiscovery: session.catalogLabelDiscovery(derivedLabelDiscovery),
       derivedVersionSelection: versionSelection?.datasource === datasource && versionSelection.key === versionSelectionKey ? versionSelection : undefined,
       loading: state.definitionsLoading,
       definitionsError: state.definitionsError,

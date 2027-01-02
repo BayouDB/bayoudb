@@ -34,7 +34,7 @@ type Draft = {
   source: string; applied: string; priorCatalog: BayouQLCatalog;
   originKey: string; datasource: CodeAuthoringSources; editorGeneration: number; conflict?: true;
 };
-type DraftDiagnostics = { source: string; templateContext: string; items: BayouQLDiagnostic[] };
+type DraftDiagnostics = { source: string; templateContext: string; discovery: ReturnType<typeof draftDiscovery>; items: BayouQLDiagnostic[] };
 
 export function BayouQLEditor(props: Props) {
   const [draft, setDraft] = React.useState<Draft | null>(null);
@@ -116,7 +116,7 @@ export function BayouQLEditor(props: Props) {
 type DraftProps = Props & { draft: Draft; setDraft(next: Draft | ((current: Draft | null) => Draft | null)): void; reset(): void; onApplied(): void };
 
 function CodeDraft({ draft, setDraft, reset, onApplied, catalog: editorCatalog, datasource, variables, templateContext: appliedTemplateContext, range, apply }: DraftProps) {
-  const [checked, setChecked] = React.useState<(DraftDiagnostics & { discovery: ReturnType<typeof draftDiscovery> }) | null>(null);
+  const [checked, setChecked] = React.useState<DraftDiagnostics | null>(null);
   const [actionErrors, setActionErrors] = React.useState<DraftDiagnostics | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [status, setStatus] = React.useState("");
@@ -188,7 +188,7 @@ function CodeDraft({ draft, setDraft, reset, onApplied, catalog: editorCatalog, 
     setBusy(false);
     setChecked(null);
     setDiscovery({ catalog: editorCatalog, value: freshDiscovery });
-    const report = (items: BayouQLDiagnostic[]) => setActionErrors({ source: draft.source, templateContext, items });
+    const report = (items: BayouQLDiagnostic[]) => setActionErrors({ source: draft.source, templateContext, discovery: freshDiscovery, items });
     if (!result.ok) { report(result.diagnostics); return; }
     const { target, catalog, pinned, currentInputSlots } = result.value;
     const canonical = formatBayouQL(target, { catalog, identity: pinned ? "id" : "name",
@@ -209,9 +209,10 @@ function CodeDraft({ draft, setDraft, reset, onApplied, catalog: editorCatalog, 
     }
   }
 
-  const currentCheck = checked?.source === draft.source && checked.discovery === discovery && checked.templateContext === templateContext ? checked : null;
-  const items = actionErrors?.source === draft.source && actionErrors.templateContext === templateContext ? actionErrors.items
-    : currentCheck?.items ?? [];
+  const inContext = (diagnostics: DraftDiagnostics | null) =>
+    diagnostics?.source === draft.source && diagnostics.discovery === discovery && diagnostics.templateContext === templateContext ? diagnostics : null;
+  const currentCheck = inContext(checked);
+  const items = inContext(actionErrors)?.items ?? currentCheck?.items ?? [];
   const diagnostics = items.length === 0 ? emptyDiagnostics : items.map(({ span, message }): Diagnostic => {
     const from = Math.min(span.start, draft.source.length);
     return { from, to: Math.min(Math.max(from, span.end), draft.source.length), severity: "error", message };
