@@ -45,10 +45,17 @@ const WORD = /^[A-Za-z_]\w*$/;
 // Recovery tokens provide suggestion context only, never replacement
 // boundaries to the right of the cursor.
 const DRAFT_TOKEN = /"(?:[^"\\\n]|\\[^\n])*(?:"|\\?(?=\n|$))|\$\{[^}\n]*\}?|\[\[[^\]\n]*(?:\]\])?|\$\w*|\w+|[^\s]/g;
-const LOCAL_DRAFT_PREFIX = /^(?:"[\p{L}\p{N}_.-]*"?|\$\{[\w.]*\}?|\[\[[\w.]*\]{0,2})$/u;
+const DRAFT_VARIABLE_PREFIX = /^(?:\$\{[\w.]*\}?|\[\[[\w.]*\]{0,2})$/;
+const DRAFT_STRING_PREFIX = /^("(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)(?:"|\\(?:u[\da-fA-F]{0,3})?)?$/;
+const AFTER_FUNCTION = /^(?:by|top|bottom|range|every|offset|legend|sampling|let|formula|analysis)$/;
 type Token = { text: string; from: number; to: number };
 
-function ambiguousVariable(token: Token): boolean {
+function quotedPrefix(prefix: string): string | undefined {
+  const complete = DRAFT_STRING_PREFIX.exec(prefix)?.[1];
+  return complete === undefined ? undefined : JSON.parse(`${complete}"`) as string;
+}
+
+function ambiguousVariable(token: Token, isSelector = false): boolean {
   if (!/^(?:\$\{|\[\[)/.test(token.text)) return false;
   const opener = token.text.slice(0, 2);
   const closer = opener === "${" ? "}" : "]]";
@@ -57,7 +64,8 @@ function ambiguousVariable(token: Token): boolean {
   // Grafana format text can include punctuation. A compiler span is an
   // upper bound, not permission to erase a plausibly swallowed predicate.
   const predicate = /\{|\)\s*,/.exec(body);
-  return body.includes(opener) || (predicate !== null && /\bin\s*\(/.test(body.slice(predicate.index)));
+  return body.includes(opener) || (isSelector && /(?:^[\w.]+|\s)[@{]/.test(body))
+    || (predicate !== null && /\bin\s*\(/.test(body.slice(predicate.index)));
 }
 function text(token?: Token): string | undefined {
   if (!token) return undefined;
@@ -79,6 +87,24 @@ function callSpans({ body }: BayouQLAst) {
   if (body.kind === "derived_metric") return [];
   const inputs = body.inputs.map(input => input.chart.aggregation.span);
   return body.kind === "analysis" ? [...inputs, body.operation.span] : inputs;
+}
+
+function selectorSpans({ namespace, body }: BayouQLAst) {
+  return [namespace.span, ...("inputs" in body ? body.inputs.map(input => input.selector.span) : [body.selector.span])];
+}
+
+function draftListClose(suffix: string): number | undefined {
+  let end = 0;
+  for (const match of suffix.matchAll(DRAFT_TOKEN)) {
+    if (suffix.slice(end, match.index).trim()) return undefined;
+    const token = { text: match[0], from: match.index, to: match.index + match[0].length };
+    if (token.text === ")") return token.from;
+    if (token.text !== "," && !WORD.test(token.text) && !bareVariable.test(token.text) &&
+      !(token.text.startsWith('"') && text(token) !== undefined)) return undefined;
+    if (ambiguousVariable(token)) return undefined;
+    end = token.to;
+  }
+  return undefined;
 }
 
 function selector(tokens: Token[], start: number): { kind: BayouQLAst["namespace"]["kind"]; value: string } | undefined {
@@ -175,24 +201,62 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       && !(token.to === context.pos && (token.text === "select" || token.text === "analysis")
         && (parsed.ok ? tokens[index + 1]?.text === "(" : source.charAt(context.pos) === "(")));
     const from = partial?.from ?? context.pos;
-    const to = parsed.ok ? partial?.to ?? context.pos : context.pos;
     const before = tokens.filter(token => token.to <= from);
     const last = before.at(-1)?.text;
+    const inSelector = last === "namespace" || last === "metric" || last === "derived";
+    const afterFunctionMarker = last === "select" || last === "analysis" || last === ",";
+    const following = source.slice(context.pos);
     const prefix = source.slice(from, context.pos);
-    if (partial && ambiguousVariable(partial)) return null;
-    if (!parsed.ok && /^(?:"|\$\{|\[\[)/.test(prefix) && !LOCAL_DRAFT_PREFIX.test(prefix)) return null;
+    if (partial && ambiguousVariable(partial, inSelector)) return null;
+    let to = parsed.ok ? partial?.to ?? context.pos : context.pos;
+    if (inSelector && partial?.text === "id" && tokens[tokens.indexOf(partial) + 1]?.text === "(") {
+      const span = parsed.ok && selectorSpans(parsed.value.ast).find(span => span.start === from);
+      if (!span) return null;
+      to = span.end;
+    }
+    const query = (prefix.startsWith('"') ? quotedPrefix(prefix) : prefix)?.toLowerCase();
+    if (query === undefined) return null;
+    if (!parsed.ok) {
+      if (/^(?:\$\{|\[\[)/.test(prefix) && !DRAFT_VARIABLE_PREFIX.test(prefix)) return null;
+      const selectorTail = last === "namespace" ? /^\s+(?:metric|derived|let)\b/
+        : last === "derived" ? /^(?:\s*[@{]|\s+(?:by|top|bottom|range|every|offset|sampling)\b)/
+          : /^(?:\s*[@{]|\s+select\b)/;
+      const quoted = partial?.text.startsWith('"');
+      if (partial && (quoted || /^(?:\$\{|\[\[)/.test(partial.text))) {
+        const boundary = inSelector ? selectorTail : /^\s*[,)]/;
+        if (following.trim() && !boundary.test(following)) return null;
+        // An opening quote may have swallowed draft clauses to the left of
+        // the cursor as well as characters to its right.
+        if (quoted && (inSelector
+          ? /\s(?:@\s*(?:\d|current\b|all\b)|\{)|\sselect\s+\w+\s*\(/.test(prefix)
+          : /\)\s*[,}]/.test(prefix))) return null;
+        if (partial.to > context.pos && (quoted ? text(partial) !== undefined : bareVariable.test(partial.text))) {
+          const tail = source.slice(partial.to);
+          // A complete token may be mistaken for an unfinished token before a
+          // delimiter inside it. Verify the local list before trusting that
+          // delimiter over the lexical span.
+          if (!tail.trim() || boundary.test(tail)) {
+            const close = quoted && !inSelector ? draftListClose(following) : undefined;
+            if (close === undefined || !/^\s*(?:[,}]|$)/.test(following.slice(close + 1)) || !parseBayouQL(
+              `namespace N metric M {label in (""${following.slice(0, close + 1)}} select count()`
+            ).ok) return null;
+          }
+        }
+      } else if (partial && partial.to > context.pos && !(afterFunctionMarker && !prefix && AFTER_FUNCTION.test(partial.text))) {
+        return null;
+      }
+    }
     const matching = (options: Completion[], end = to) => {
-      const query = (prefix.startsWith('"') ? (text({ text: prefix.endsWith('"') && prefix.length > 1 ? prefix : `${prefix}"`, from, to }) ?? prefix.slice(1)) : prefix).toLowerCase();
       const filtered = options.filter(option => option.label.toLowerCase().includes(query) || option.detail?.toLowerCase().startsWith(query)).slice(0, 100);
       return context.aborted || !filtered.length ? null : { from, to: end, options: filtered, filter: false };
     };
     const functions = (options: Completion[]) => {
-      if (last !== "select" && last !== "analysis" && last !== ",") return matching(options);
-      const following = source.slice(context.pos);
+      if (!afterFunctionMarker) return null;
       // An incomplete call can be suggested while typing its name, but a
       // draft with arguments to the right needs a parser span to replace it.
       if (!parsed.ok && /^\w*\s*\(/.test(following) && (prefix || !/^by\s*\(/.test(following))) return null;
       const call = parsed.ok ? callSpans(parsed.value.ast).find(span => span.start === from) : undefined;
+      if (parsed.ok && !call) return null;
       const end = call?.end ?? to;
       if (call && tokens.some(token => token.from >= from && token.to <= end && ambiguousVariable(token))) return null;
       const beforeSpace = (last === "select" || last === "analysis") && before.at(-1)?.to === from ? " " : "";
@@ -264,7 +328,7 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
         }
       }
       const groupBy = paren !== -1 && before[paren - 1]?.text === "by";
-      if (brace < 0 && !groupBy) return context.explicit || prefix || last === "," ? functions([...BAYOUQL_FUNCTIONS, ...variables]) : null;
+      if (brace < 0 && !groupBy) return last === "," && paren < 0 ? functions([...BAYOUQL_FUNCTIONS, ...variables]) : null;
       const versions = definition.kind === "metric" ? selectedVersions(definition, version) : [];
       const derivedShape = definition.kind === "derived_metric" ? version.mode === "number"
         ? (await sources.derivedVersions(namespaceId, definition.definitionId)).find(item => item.version === version.number)
@@ -290,11 +354,16 @@ export function bayouQLCompletion(sources: CodeCompletionSources): CompletionSou
       // Keep only complete preceding predicates of this input, parsed by the
       // same grammar. Do not send the value currently being authored.
       const prefixFilters = preceding < 0 ? "" : `${source.slice(before[brace]!.from, before[preceding]!.from)} }`;
-      // Replace only the completion range in a temporary parse; if the
-      // remaining draft still cannot parse, use the preceding predicates.
       let query = parsed.ok ? parsed.value.ast : undefined;
       if (!query) {
-        const repaired = parseBayouQL(`${source.slice(0, from)}""${source.slice(to)}`);
+        const repair = (end: number) => parseBayouQL(`${source.slice(0, from)}""${source.slice(end)}`);
+        let repaired = repair(to);
+        if (!repaired.ok) {
+          // Discovery drops this predicate's values anyway. Repair the rest
+          // of its list only in the temporary parse, not in the editor.
+          const close = draftListClose(following);
+          if (close !== undefined) repaired = repair(context.pos + close);
+        }
         if (repaired.ok) query = repaired.value;
       }
       if (!labels?.some(item => item.name === sources.resolveTemplate(label))) return matching(variables);
